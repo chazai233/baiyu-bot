@@ -55,6 +55,7 @@
 
 | 版本 | 内容 |
 |---|---|
+| v1.4.0 | 同步官方最新代码（适配服务器 0.1.26）：自定义对话列表、多段引用、任务排队、AI 账号掉线提醒、安卓 Material 3 控件 |
 | v1.3.0 | 同步官方最新代码（适配服务器 0.1.10），修复对话打开即崩溃，文件预览换成官方新版 |
 | v1.2.10 | 页面出错时显示出错位置，发布附带源码映射 |
 | v1.2.9 | 修复发送图片和文件失败（Unsupported FormDataPart implementation） |
@@ -140,6 +141,7 @@ same signature installs over the one you have.
 
 | Version | What's in it |
 |---|---|
+| v1.4.0 | Up to date with agentes.chat (server 0.1.26): customize Chats, multi-quote, tasks in a row, AI sign-out notices, Material 3 on Android |
 | v1.3.0 | Up to date with agentes.chat (server 0.1.10): no more crashes on live files; the official file screen |
 | v1.2.10 | A broken screen shows where it broke; releases carry the source map |
 | v1.2.9 | Sending photos and files works again ("Unsupported FormDataPart implementation") |

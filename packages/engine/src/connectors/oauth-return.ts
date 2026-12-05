@@ -62,6 +62,17 @@ export function desktopOAuthRedirect(input: { org: string; state?: string; code?
 }
 
 /**
+ * The browser's page the desktop app's link goes through (apps/web DesktopBackPage), so the tab says the person went
+ * back to the app instead of standing on the provider's last page. The link rides in the fragment, which reaches no
+ * server.
+ */
+export const desktopBackPage = (base: string, link: string) =>
+  `${base.replace(/\/$/, "")}/desktop/back#${encodeURIComponent(link)}`;
+
+/** The desktop app's link inside `desktopBackPage`'s address. */
+export const desktopBackLink = (page: string) => decodeURIComponent(new URL(page).hash.slice(1));
+
+/**
  * A mailbox's return from Composio (mail accounts.ts) rides the same link. The callback has read the account
  * already, so the link only says how it went: `state=mail` and `code=connected|failed`, in the fields the apps
  * pass on (deep_link.rs). apps/web DesktopConnectorPage.tsx reads it.
@@ -71,6 +82,20 @@ export const DESKTOP_MAIL_STATE = "mail";
 /** The desktop app's deep link after a mailbox's return; no organization when the mailbox wasn't found. */
 export const desktopMailRedirect = (org: string | undefined, ok: boolean) =>
   desktopOAuthRedirect({ org: org ?? "", state: DESKTOP_MAIL_STATE, code: ok ? "connected" : "failed" });
+
+/**
+ * GitHub's returns for the GitHub App (apps/server github-app.ts: installing it, creating the server's own) ride the
+ * same link. The callback has finished already, so the link only says how it went: `state=github_app` with
+ * `code=installed|created`, or `error=` the web's `github_app_error` reason. apps/web DesktopConnectorPage.tsx reads it.
+ */
+export const DESKTOP_GITHUB_APP_STATE = "github_app";
+
+/** The desktop app's deep link after a GitHub App return; no organization when the return names none. */
+export const desktopGitHubAppRedirect = (org: string | undefined, result: { code: string } | { error: string }) =>
+  desktopOAuthRedirect({ org: org ?? "", state: DESKTOP_GITHUB_APP_STATE, ...result });
+
+/** The organization a path on our site is in (`/org/<id>/…`). */
+export const orgInPath = (path: string) => /^\/org\/([^/?#]+)/.exec(path)?.[1];
 
 function withParams(link: string, input: { org?: string; state?: string; code?: string; error?: string }) {
   const url = new URL(link);

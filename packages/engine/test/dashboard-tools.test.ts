@@ -3,6 +3,7 @@ import type { PubSub } from "@agenteschat/adapters";
 import { type Database, eq, schema, sql } from "@agenteschat/db";
 import { type ModelRequest, systemText } from "@agenteschat/providers";
 import type { FakeReply } from "@agenteschat/providers/testing";
+import { WIDGET_LIMITS } from "@agenteschat/ui/widgets/spec";
 import {
   createDashboard,
   createDashboardToolSource,
@@ -243,6 +244,35 @@ describe("create_widget", () => {
     expect(results.some((r) => r.includes("It shows your data now"))).toBe(true);
   });
 
+  test("a note is one line of its card: a small card's shorter limit is said and the agent writes again", async () => {
+    const results: string[] = [];
+    const note = "Duas assinaturas anuais viraram mensais na quinta";
+    await setupAgent((req) => {
+      const said = JSON.stringify(req.messages.at(-1)?.content);
+      if (!said.includes("receita")) return [];
+      return [
+        {
+          name: "create_widget",
+          input: { title: "MRR", prompt: "MRR em reais", schedule: "day", data: { kind: "kpi", value: 54737, note } },
+        },
+        {
+          name: "create_widget",
+          input: {
+            title: "MRR",
+            prompt: "MRR em reais",
+            schedule: "day",
+            size: "m",
+            data: { kind: "kpi", value: 54737, note },
+          },
+        },
+      ];
+    }, results);
+    await ask("põe a receita no meu início");
+    // A number starts small: one column, 28 letters on the line; two columns take the same note.
+    expect(results.some((r) => r.includes(`at most ${WIDGET_LIMITS.noteSmall} characters`))).toBe(true);
+    expect((await widgets()).map((w) => [w.w, (w.spec as { note?: string } | null)?.note])).toEqual([[2, note]]);
+  });
+
   test("without a board, it goes on the person's Home; a board they can't edit is refused", async () => {
     const results: string[] = [];
     let other = "";
@@ -425,6 +455,40 @@ describe("share_dashboard and list_dashboards", () => {
     await ask("quais painéis eu tenho?");
     expect(results.at(-1)).toContain(boardId);
     expect(results.at(-1)).toContain("Home has no widgets yet");
+  });
+
+  test("list_dashboards says why each failing widget fails", async () => {
+    const results = await setupAgent((req) =>
+      JSON.stringify(req.messages).includes("painéis") ? [{ name: "list_dashboards", input: {} }] : [],
+    );
+    const board = await createDashboard(dash(), f.owner.id, f.org.id, {
+      title: "Metas",
+      audience: "private",
+      editPolicy: "owner",
+    });
+    const widget = (title: string, failureCode: string, failureDetail: string | null = null) => ({
+      orgId: f.org.id,
+      dashboardId: board.id,
+      agentId: f.agent.id,
+      title,
+      status: "failed",
+      failureCode,
+      failureDetail,
+    });
+    await f.db
+      .insert(schema.dashboardWidgets)
+      .values([
+        widget("Vendas", "agent_reported", "O relatório de exemplo veio vazio."),
+        widget("Leads", "no_update"),
+        widget("Caixa", "failing", "O site example.com respondeu 503."),
+      ]);
+    await ask("quais painéis eu tenho?");
+    const listed = results.at(-1) ?? "";
+    expect(listed).toContain("Vendas (only when someone asks, failing: «O relatório de exemplo veio vazio.»)");
+    expect(listed).toContain("Leads (only when someone asks, failing (no_update))");
+    expect(listed).toContain(
+      "Caixa (only when someone asks, failing: «O site example.com respondeu 503.»; stopped after failing in a row, until a person clicks Resolve)",
+    );
   });
 
   test("who edits: by roles on create; share_dashboard changes it at once, alone, never a request", async () => {

@@ -16,9 +16,10 @@ import { Button, EmptyState, Icon, PixelStop } from "@agenteschat/ui";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AgentAvatar, AgentSpinner } from "@/components/AgentAvatar";
+import { AgentAvatar } from "@/components/AgentAvatar";
 import { QueueDialog } from "@/components/ComputerQueue";
 import { ErrorState, LoadingList } from "@/components/Loading";
+import { MetaLine } from "@/components/MetaLine";
 import { OpensAgent } from "@/components/OpensAgent";
 import { useOrg } from "@/components/org-context";
 import { WaitMark } from "@/components/RequestCard";
@@ -42,8 +43,9 @@ import {
 import "@/components/threads/threads.css";
 
 /**
- * In a DM's header (ADR 0128), while the agent has tasks the person can see: the orbit (or the waiting mark),
- * "3 tarefas · 1 espera você" and a chevron. It opens and closes the agent's tasks in the side panel.
+ * In a DM's header (ADR 0128), while the agent has tasks the person can see: the waiting mark while none works (one
+ * at work, the agent's face beside it wears its aura: ADR 0084 §26), "3 tarefas · 1 espera você" and a chevron. It
+ * opens and closes the agent's tasks in the side panel.
  */
 export function AgentTasksPill() {
   const { t } = useTranslation();
@@ -63,9 +65,11 @@ export function AgentTasksPill() {
       aria-expanded={open}
       onClick={toggle}
     >
-      <span className="tm-pill__mark" aria-hidden="true">
-        {working ? <AgentSpinner agentId={working.agentId} size={14} /> : <WaitMark />}
-      </span>
+      {!working && (
+        <span className="tm-pill__mark" aria-hidden="true">
+          <WaitMark />
+        </span>
+      )}
       <span className="tm-pill__words" aria-hidden="true">
         {words}
         {wait && <span className="tm-pill__wait">{` · ${wait}`}</span>}
@@ -121,12 +125,6 @@ export function AgentTasksPanel({
   const title = t("taskManager.agentTasks", { name });
   const { waiting } = agentSummary(tasks);
   const done = ended.filter((e) => e.agentId === agentId && e.status === "done").length;
-  const meta = [
-    t("taskManager.agentPanel.now", { count: tasks.length }),
-    waiting > 0 ? t("taskManager.waiting", { count: waiting }) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const stoppable = tasks.filter((task) => task.canStop && !stopping.has(task.runId)).map((task) => task.runId);
   // The page, with this agent's card chosen.
   const openManager = () =>
@@ -149,7 +147,12 @@ export function AgentTasksPanel({
           <h2 className="channel__title thread-title">
             <span className="thread-title__text">{title}</span>
           </h2>
-          <span className="channel__topic thread-head__meta">{meta}</span>
+          <MetaLine
+            parts={[
+              t("taskManager.agentPanel.now", { count: tasks.length }),
+              waiting > 0 && t("taskManager.waiting", { count: waiting }),
+            ]}
+          />
         </div>
         <Button size="sm" variant="ghost" iconOnly icon="close" aria-label={t("common.close")} onClick={onClose} />
       </header>

@@ -18,7 +18,7 @@ import {
   spriteBlinks,
   spriteY,
   waitLine,
-} from "../../src/features/launch/logic";
+} from "../../src/features/launch/baiyu-logic";
 
 describe("launch splash", () => {
   test("starts on the native image: the body is 400 of its 512 px at 120 pt", () => {

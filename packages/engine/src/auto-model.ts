@@ -38,7 +38,7 @@ export type AutoEffort = "low" | "medium" | "high";
 export const AUTO_EFFORTS: readonly AutoEffort[] = ["low", "medium", "high"];
 
 /** The judge answers within this, or the run starts on the medium tier with medium effort. */
-export const AUTO_MODEL_TIMEOUT_MS = 1500;
+export const AUTO_MODEL_TIMEOUT_MS = 800;
 
 /** What the judge decided for a run (or why it fell back). */
 export interface AutoChoice {
@@ -46,8 +46,13 @@ export interface AutoChoice {
   effort: AutoEffort;
   /** One line, for the run's `context` step. */
   reason: string;
-  /** "judge", or why it is medium/medium ("timeout", "error", "none": no judge, "kept": resumed without one). */
-  source: "judge" | "timeout" | "error" | "none" | "kept";
+  /**
+   * "judge", or why it is medium/medium ("timeout", "error", "none": no judge, "kept": resumed without one), or
+   * "conversation": the previous run's here, kept (`keptAutoChoice`).
+   */
+  source: "judge" | "timeout" | "error" | "none" | "kept" | "conversation";
+  /** The judge's probability for `tier`, where it gave one. */
+  tierP?: number;
 }
 
 /** Kept on the transcript: the choice and the API model it mapped to (stable if the keys change mid-run). */
@@ -56,7 +61,7 @@ export interface AutoModelRecord extends AutoChoice {
 }
 
 /** What a run that couldn't ask thinks with: the everyday model, ordinary effort. */
-export function fallbackChoice(source: Exclude<AutoChoice["source"], "judge">): AutoChoice {
+export function fallbackChoice(source: Exclude<AutoChoice["source"], "judge" | "conversation">): AutoChoice {
   const why: Record<typeof source, string> = {
     timeout: "The judge didn't answer in time",
     error: "The judge failed",
@@ -70,17 +75,28 @@ export function fallbackChoice(source: Exclude<AutoChoice["source"], "judge">): 
 const ACTING =
   "acting for the person with tools (opening a site, taking a screenshot, clicking or filling in a page, running a command, changing files, sending something)";
 
+/** Never the small tier either: a short message that moves work along reads like a quick turn and is not one. */
+const GOING_ON =
+  'a go-ahead or \'continue\' ("ok", "next", "pode seguir"), the next step of work already under way, setting up, configuring or testing something, or handing work to others and following it';
+
+/** The large tier: what a person publishes or hands a client reads as everyday writing to the judge and is not. */
+const CONTENT =
+  "writing or revising content for publication or for a client (a post, a caption, a script, a video or design brief, copy)";
+
+/** The large tier too: a short "I didn't like it" reads as everyday work, yet the tier just used fell short. */
+const REWORK =
+  "redoing work the person rejected, corrected or asked to change, or a brief that says an earlier result was rejected";
+
 const TIER_CRITERIA: Record<ModelTier, string> = {
-  small: `A quick, simple turn that only answers: a greeting or thanks, a short factual answer, a status, a yes/no. Little reasoning. Never ${ACTING}.`,
-  medium: `Everyday work: an answer that needs some care, ${ACTING}, a few tool calls, a summary, an ordinary fix, document or routine check.`,
-  large:
-    "Hard or high-stakes work: deep reasoning, a long multi-step task, planning, a subtle bug, writing or reviewing substantial code, or a mistake would be costly.",
+  small: `A quick, simple turn that only answers: a greeting or thanks, a short factual answer, a status, a yes/no to a plain question. Little reasoning. Never ${GOING_ON}. Never ${ACTING}.`,
+  medium: `Everyday work: an answer that needs some care, ${ACTING}, ${GOING_ON}, a few tool calls, a summary, an ordinary fix, document or routine check. Never ${CONTENT}. Never ${REWORK}.`,
+  large: `Hard or high-stakes work: deep reasoning, a long multi-step task, planning, a subtle bug, writing or reviewing substantial code, ${CONTENT}, ${REWORK}, or a mistake would be costly.`,
 };
 
 const EFFORT_CRITERIA: Record<AutoEffort, string> = {
   low: "Answer right away: the task is clear and short.",
   medium: "Think enough for an ordinary task.",
-  high: "Think carefully and check the work: the task is hard, ambiguous or long.",
+  high: "Think carefully and check the work: the task is hard, ambiguous or long, or the person rejected an earlier result.",
 };
 
 const TIER_REASON: Record<ModelTier, string> = {
@@ -144,7 +160,7 @@ async function askAutoChoice(
   input: Omit<Parameters<typeof chooseAutoModel>[1], "cacheKey">,
 ): Promise<AutoChoice> {
   const about =
-    "An AI agent of a team (`agent`) is about to work on `message` (`recent` is what was said before it; `run` says whether a routine started it in the background, whether it is part of a mission, whether it works on a computer with files and a shell, and whether it has tools). Missions and code work usually need more; greetings and quick questions the least.";
+    "An AI agent of a team (`agent`) is about to work on `message` (`recent` is what was said before it; `run` says whether a routine started it in the background, whether it is part of a mission, whether it works on a computer with files and a shell, and whether it has tools). Missions, code work, content for publication and redoing rejected work usually need more; greetings and quick questions the least.";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), input.timeoutMs ?? AUTO_MODEL_TIMEOUT_MS);
@@ -194,14 +210,90 @@ async function askAutoChoice(
       return fallbackChoice("error");
     }
     const tierP = percent(answers.tier?.probabilities?.[tier]);
-    const effortP = percent(answers.effort?.probabilities?.[effort]);
-    const reason = `${TIER_REASON[tier]}${tierP}; ${effort} effort${effortP}.`;
-    return { tier, effort, reason: reason.charAt(0).toUpperCase() + reason.slice(1), source: "judge" };
+    const sure = answers.effort?.probabilities?.[effort];
+    const unsureHigh =
+      effort === "high" && tier !== "large" && !input.routine && !input.mission && (sure ?? 1) < AUTO_HIGH_P;
+    const effortWhy = unsureHigh
+      ? `medium effort (high not sure enough${percent(sure)})`
+      : `${effort} effort${percent(sure)}`;
+    const reason = `${TIER_REASON[tier]}${tierP}; ${effortWhy}.`;
+    const p = answers.tier?.probabilities?.[tier];
+    return flooredAutoChoice(
+      {
+        tier,
+        effort: unsureHigh ? "medium" : effort,
+        reason: reason.charAt(0).toUpperCase() + reason.slice(1),
+        source: "judge",
+        ...(typeof p === "number" ? { tierP: p } : {}),
+      },
+      input,
+    );
   } catch {
     return fallbackChoice("error");
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * The small tier only when the judge is this sure of it, else the medium one. A miss there costs a turn that stops at
+ * its first step (with a long tool list the smallest models give up on the task); a miss the other way costs a few
+ * cents.
+ */
+export const AUTO_SMALL_P = 0.75;
+
+/**
+ * High effort below the large tier only when the judge is this sure of it, else medium, where a person waits on the
+ * reply: higher effort thinks longer and makes more tool calls on the same task. Measured in production
+ * (2026-11-24 to 26, a person's message on the medium tier): half of the judge's high picks came under 60%, and a
+ * reply took a median 32 s at high against 21 s at medium on Claude Code, 52 s against 35 s on Codex. Medium is what
+ * Claude's own guidance starts agentic work at on Sonnet 5.5 and Opus 5.5's default. Routines and missions, with
+ * nobody waiting, keep the judge's pick, and the large tier keeps its effort.
+ */
+export const AUTO_HIGH_P = 0.6;
+
+/**
+ * The floor under a judged tier: a small one the judge isn't sure of, or one in a mission (its main session works
+ * through a plan), runs medium. Every other choice stands.
+ */
+export function flooredAutoChoice(choice: AutoChoice, run: { mission: boolean }): AutoChoice {
+  if (choice.source !== "judge" || choice.tier !== "small") return choice;
+  if (!run.mission && (choice.tierP ?? 1) >= AUTO_SMALL_P) return choice;
+  const why = run.mission ? "part of a mission" : `small not sure enough${percent(choice.tierP)}`;
+  const { tierP: _, ...rest } = choice;
+  return { ...rest, tier: "medium", reason: `Everyday work (${why}); ${choice.effort} effort.` };
+}
+
+/** How long a conversation keeps its "Automático" choice: the prompt cache's longest life (`cacheTtl` 1h). */
+export const AUTO_KEEP_MS = 60 * 60_000;
+/** A bigger tier replaces the kept choice only when the judge is at least this sure of it. */
+export const AUTO_UPGRADE_P = 0.6;
+
+/**
+ * Within `AUTO_KEEP_MS` of the agent's previous run in this conversation, that run's tier and effort stand: another
+ * model or effort reads the whole prompt again uncached. A bigger tier the judge is sure of replaces them (an
+ * upgrade), and so does a judged small tier: its uncached read costs about what the big tier's cached one does, and
+ * its output a fortieth. A medium one, another effort or a judge that didn't answer waits for the hour.
+ */
+export function keptAutoChoice(
+  choice: AutoChoice,
+  previous: { updatedAt: Date; autoModel: { tier?: unknown; effort?: unknown } | null } | null,
+  now = Date.now(),
+): AutoChoice {
+  const tier = previous?.autoModel?.tier as ModelTier;
+  const effort = previous?.autoModel?.effort as AutoEffort;
+  if (!previous || now - previous.updatedAt.getTime() >= AUTO_KEEP_MS) return choice;
+  if (!MODEL_TIERS.includes(tier) || !AUTO_EFFORTS.includes(effort)) return choice;
+  if (tier === choice.tier && effort === choice.effort) return choice;
+  if (choice.source === "judge" && choice.tier === "small") return choice;
+  const bigger = MODEL_TIERS.indexOf(choice.tier) > MODEL_TIERS.indexOf(tier);
+  if (choice.source === "judge" && bigger && (choice.tierP ?? 1) >= AUTO_UPGRADE_P) return choice;
+  return {
+    tier,
+    effort,
+    reason: `Kept from the previous run here (asked: ${choice.tier} tier, ${choice.effort} effort).`,
+    source: "conversation",
+  };
 }
 
 // ── One decision, mapped per brain ───────────────────────────────────────────

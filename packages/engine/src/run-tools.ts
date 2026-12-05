@@ -6,8 +6,11 @@ import { openApprovalCard, publishApproval, supersedeApprovals } from "./approva
 import { runAuthorityById } from "./authority";
 import type { BrainTool, ToolResult } from "./brains/types";
 import { readableChannelIds } from "./channels";
+import { codeSessionContext } from "./code-sessions";
+import { type CodeSuggestion, codeSuggestionOf } from "./code-suggestions";
 import { isConfidential, threadIsConfidential } from "./confidential";
 import { announceConsultationChange, consultationCardThread, consultationOrigin } from "./consultations";
+import { getChannelCached } from "./context";
 import { NotFoundError } from "./errors";
 import { type MemoryUpdate, publishChannelEvent, publishMessageCreated, takeStepWords } from "./events";
 import { type PendingFeedbackOffer, pendingFeedbackOfferOf } from "./feedback-offers";
@@ -29,6 +32,8 @@ import {
 } from "./questions";
 import { PASS_TOOL } from "./reply-policy";
 import { routineBriefOf } from "./routine-brief";
+import { BOUNDARY_IN_FLIGHT, heldHereIds } from "./run-inbox";
+import { type RunRow, runColumns } from "./run-state";
 import type { BridgeIdentity } from "./run-tool-tokens";
 import { type AgentRun, replyThreadOf } from "./runs";
 import { isSayNow, type SaidNow } from "./say-now";
@@ -75,7 +80,7 @@ export interface RunWhere {
 
 /** Where a run's events and cards go (`replyThreadOf`). */
 export function runWhere(
-  run: Pick<AgentRun, "id" | "agentId" | "channelId" | "threadRootId" | "triggerMessageId">,
+  run: Pick<AgentRun, "id" | "agentId" | "channelId" | "threadRootId" | "triggerMessageId" | "replyInThread">,
 ): RunWhere {
   return { channelId: run.channelId, threadId: replyThreadOf(run), agentId: run.agentId, runId: run.id };
 }
@@ -114,6 +119,8 @@ export interface ToolSideEffects {
   artifacts?: ArtifactLink[];
   /** A mission proposed with its home elsewhere: its link card (`meta.missionLink`). */
   missionLink?: { missionId: string; threadId: string } | null;
+  /** A code session it suggested (`suggest_code_session`, ADR 0215 §11): the person's card on its reply. */
+  codeSuggestion?: CodeSuggestion | null;
   /** The agent reacted (`react`) instead of replying. */
   reacted?: boolean;
   /** It sent a GIF or its sticker (`send_gif`, `send_sticker`, ADR 0091): an empty final reply posts nothing. */
@@ -222,16 +229,41 @@ export type ArtifactLink = {
   height?: number;
 };
 
-/** Adds files to the reply's cards: one per file, its newest version in the first one's place. */
+/**
+ * Most files one reply carries as cards. A run that saves more (a hundred uploads, a batch of pictures) leaves the rest
+ * in the Drive, and the call's result says so (`filesLeftOff`): a message with a hundred tiles is unreadable and heavy.
+ */
+export const REPLY_FILES_MAX = 10;
+
+/** Adds files to the reply's cards: one per file, its newest version in the first one's place, up to `REPLY_FILES_MAX`. */
 function withArtifacts(list: ArtifactLink[] | undefined, more: ArtifactLink[]): ArtifactLink[] {
   const out = [...(list ?? [])];
   for (const a of more) {
     const i = out.findIndex((x) => x.id === a.id);
-    if (i < 0) out.push(a);
-    else if (a.version >= (out[i] as ArtifactLink).version) out[i] = a;
+    if (i < 0) {
+      if (out.length < REPLY_FILES_MAX) out.push(a);
+    } else if (a.version >= (out[i] as ArtifactLink).version) out[i] = a;
   }
   return out;
 }
+
+/** The files a tool's result puts on the reply: `data.artifact`, and several at once in `data.artifacts` (ADR 0197). */
+function linksOf(data: Record<string, unknown>): ArtifactLink[] {
+  const one = data.artifact as ArtifactLink | undefined;
+  const several = Array.isArray(data.artifacts) ? (data.artifacts as ArtifactLink[]) : [];
+  return one ? [one, ...several] : several;
+}
+
+/** How many of the files a call returned found no room on the reply (`REPLY_FILES_MAX`), once absorbed into `t`. */
+export function filesLeftOff(t: ToolSideEffects, data: Record<string, unknown> | undefined): number {
+  if (!data) return 0;
+  const on = new Set((t.artifacts ?? []).map((a) => a.id));
+  return new Set(linksOf(data).flatMap((a) => (on.has(a.id) ? [] : [a.id]))).size;
+}
+
+/** The line a call's result gets when some of its files found no room on the reply. */
+export const filesLeftOffNote = (count: number) =>
+  `${count === 1 ? "1 file is" : `${count} files are`} saved in the Drive but not attached to your reply: it already carries ${REPLY_FILES_MAX}. Say where they are (their folder) instead of attaching more.`;
 
 /**
  * Moves what a tool returned (`output.data`) onto `t`. Returns the memory
@@ -239,13 +271,14 @@ function withArtifacts(list: ArtifactLink[] | undefined, more: ArtifactLink[]): 
  */
 export function absorbToolData(t: ToolSideEffects, data: Record<string, unknown> | undefined): MemoryUpdate | null {
   if (!data) return null;
-  const artifact = data.artifact as ArtifactLink | undefined;
-  if (artifact) t.artifacts = withArtifacts(t.artifacts, [artifact]);
   // Several files from one call (pictures made in a conversation, ADR 0197): each a card on the reply.
-  const several = Array.isArray(data.artifacts) ? (data.artifacts as ArtifactLink[]) : [];
-  if (several.length > 0) t.artifacts = withArtifacts(t.artifacts, several);
+  const links = linksOf(data);
+  if (links.length > 0) t.artifacts = withArtifacts(t.artifacts, links);
   const link = data.missionLink as { missionId: string; threadId: string } | undefined;
   if (link?.missionId && link.threadId) t.missionLink = link;
+  // A code session it suggested (ADR 0215 §11): the newest one rides on the reply.
+  const suggestion = codeSuggestionOf({ codeSuggestion: data.codeSuggestion });
+  if (suggestion) t.codeSuggestion = suggestion;
   if (data.reacted) t.reacted = true;
   if (data.mediaSent) t.mediaSent = true;
   if (data.reported) t.reported = true;
@@ -302,6 +335,7 @@ export function mergeToolEffects(t: ToolSideEffects, e: ToolSideEffects | null |
   if (e.artifacts?.length) t.artifacts = withArtifacts(t.artifacts, e.artifacts);
   if (e.memoryUpdates?.length) t.memoryUpdates = [...(t.memoryUpdates ?? []), ...e.memoryUpdates];
   if (e.missionLink) t.missionLink = e.missionLink;
+  if (e.codeSuggestion) t.codeSuggestion = e.codeSuggestion;
   if (e.reacted) t.reacted = true;
   if (e.mediaSent) t.mediaSent = true;
   if (e.reported) t.reported = true;
@@ -321,6 +355,7 @@ const hasEffects = (e: ToolSideEffects) =>
     e.artifacts?.length ||
       e.memoryUpdates?.length ||
       e.missionLink ||
+      e.codeSuggestion ||
       e.reacted ||
       e.mediaSent ||
       e.reported ||
@@ -351,7 +386,7 @@ const USAGE_GRANT = "usageGrant";
  */
 async function recordBridgeEffects(
   deps: RunToolsDeps,
-  run: AgentRun,
+  run: RunRow,
   where: RunWhere,
   call: { id: string; name: string; input: unknown },
   outcome: InvokeResult,
@@ -394,14 +429,21 @@ async function recordBridgeEffects(
  * computer brain's side effects on the row (`bridgeEffects`) while the engine
  * holds that copy, so a save never writes the key from memory: a stale copy
  * would bring files it already took back (the same file twice on the reply) or
- * drop ones kept since. The row's value stays as it is.
+ * drop ones kept since. The row's value stays as it is, as for the messages a
+ * tool boundary handed the turn (`BOUNDARY_IN_FLIGHT`).
  */
 export function storedTranscript(t: object): SQL {
-  const { [BRIDGE_EFFECTS]: _kept, [BRIDGE_CALLS]: _calls, ...rest } = t as Record<string, unknown>;
+  const {
+    [BRIDGE_EFFECTS]: _kept,
+    [BRIDGE_CALLS]: _calls,
+    [BOUNDARY_IN_FLIGHT]: _inFlight,
+    ...rest
+  } = t as Record<string, unknown>;
   return sql`(${pgSafeStringify(rest)}::jsonb || jsonb_strip_nulls(jsonb_build_object(
     ${BRIDGE_EFFECTS}::text, ${agentRuns.transcript} -> ${BRIDGE_EFFECTS}::text,
     ${BRIDGE_CALLS}::text, ${agentRuns.transcript} -> ${BRIDGE_CALLS}::text,
-    ${USAGE_GRANT}::text, ${agentRuns.transcript} -> ${USAGE_GRANT}::text
+    ${USAGE_GRANT}::text, ${agentRuns.transcript} -> ${USAGE_GRANT}::text,
+    ${BOUNDARY_IN_FLIGHT}::text, ${agentRuns.transcript} -> ${BOUNDARY_IN_FLIGHT}::text
   )))`;
 }
 
@@ -604,7 +646,16 @@ export async function invokeWithChip(
   );
 }
 
-type Located = { ctx: ToolContext; run: AgentRun | null };
+type Located = { ctx: ToolContext; run: RunRow | null };
+
+/**
+ * The code session of a conversation, for a tool context (ADR 0215): read only in a session's conversation, the same
+ * place the run's own turn got.
+ */
+const codeSessionOf = async (db: Database, orgId: string, channelId: string, agentId: string) =>
+  (await getChannelCached(db, orgId, channelId))?.kind === "code"
+    ? await codeSessionContext(db, orgId, channelId, agentId)
+    : null;
 
 /**
  * The tool context of an identity. A run: its row (org and agent must match).
@@ -620,6 +671,7 @@ async function locate(db: Database, id: BridgeIdentity): Promise<Located> {
         and(eq(machineTasks.id, id.taskId), eq(machineTasks.orgId, id.orgId), eq(machineTasks.agentId, id.agentId)),
       );
     if (!task) throw new NotFoundError("Task not found");
+    const codeSession = await codeSessionOf(db, task.orgId, task.channelId, task.agentId);
     return {
       run: null,
       ctx: {
@@ -630,15 +682,17 @@ async function locate(db: Database, id: BridgeIdentity): Promise<Located> {
         channelId: task.channelId,
         threadRootId: task.threadRootId ?? "",
         triggerMessageId: "",
+        ...(codeSession ? { codeSession } : {}),
         bridge: { machineId: id.machineId, taskId: task.id },
       },
     };
   }
   const [run] = await db
-    .select()
+    .select(runColumns)
     .from(agentRuns)
     .where(and(eq(agentRuns.id, id.runId), eq(agentRuns.orgId, id.orgId), eq(agentRuns.agentId, id.agentId)));
   if (!run) throw new NotFoundError("Run not found");
+  const codeSession = await codeSessionOf(db, run.orgId, run.channelId, run.agentId);
   return {
     run,
     ctx: {
@@ -649,18 +703,20 @@ async function locate(db: Database, id: BridgeIdentity): Promise<Located> {
       channelId: run.channelId,
       threadRootId: run.threadRootId,
       triggerMessageId: run.triggerMessageId,
+      ...(codeSession ? { codeSession } : {}),
+      replyInThread: run.replyInThread,
       ...(id.machineId ? { bridge: { machineId: id.machineId } } : {}),
       ...(run.brain ? { thinksWith: run.brain } : {}),
       // Tools on demand (ADR 0043): the same list the run's turns see.
-      loadedGroups: loadedGroupsOf(run.transcript),
+      loadedGroups: loadedGroupsOf(run.state),
       ...(run.background ? { background: true } : {}),
     },
   };
 }
 
-/** The tool groups a run listed up front (`Transcript.toolGroups`, ADR 0043); null = every tool. */
-const loadedGroupsOf = (transcript: unknown): string[] | null => {
-  const groups = (transcript as { toolGroups?: unknown } | null)?.toolGroups;
+/** The tool groups a run listed up front (`Transcript.toolGroups`, ADR 0043, in its `state` copy); null = every tool. */
+const loadedGroupsOf = (state: unknown): string[] | null => {
+  const groups = (state as { toolGroups?: unknown } | null)?.toolGroups;
   return Array.isArray(groups) ? groups.filter((g): g is string => typeof g === "string") : null;
 };
 
@@ -674,6 +730,7 @@ const loadedGroupsOf = (transcript: unknown): string[] | null => {
 export async function bridgeToolsFor(deps: RunToolsDeps, id: BridgeIdentity): Promise<BrainTool[]> {
   if (!deps.tools) return [];
   const { ctx, run } = await locate(deps.db, id);
+  // A code session's hidden tools are left out by the gateway itself, for every brain (`ctx.codeSession`).
   const tools = await deps.tools.list(ctx);
   // Our own tools before the connectors': a cap on the list (`MCP_TOOLS_MAX`) only ever drops connector tools.
   const ordered = [...tools.filter((t) => !t.connectionId), ...tools.filter((t) => t.connectionId)];
@@ -723,7 +780,7 @@ export async function invokeToolForRun(
     : await tools.invoke(ctx, { toolUseId: call.id, name: call.name, input });
   if (run && where) await recordBridgeEffects(deps, run, where, use, outcome);
   const wait = outcome.type === "result" && !outcome.output.isError ? waitOf(outcome.output.data) : null;
-  const suspend = async (pause: RunPause, r: AgentRun): Promise<BridgeCallResult> => {
+  const suspend = async (pause: RunPause, r: RunRow): Promise<BridgeCallResult> => {
     const result = await suspendRunForTool(deps, r, { id: call.id, name: call.name }, pause);
     return result.isError ? { result, code: "bridge.run_not_running" } : { result };
   };
@@ -852,7 +909,7 @@ export function runMessageMeta(
  * whoever asked (ADR 0034), and its question and secret rows with them: answered from there, they resume it.
  * Runs inside the caller's transaction; nothing is published here (`publishPauseCards`).
  */
-export async function postPauseCards(tx: Executor, run: AgentRun, requests: PauseRequests): Promise<PostedPause> {
+export async function postPauseCards(tx: Executor, run: RunRow, requests: PauseRequests): Promise<PostedPause> {
   const out: PostedPause = {
     messages: [],
     approvals: [],
@@ -971,6 +1028,8 @@ export async function postPauseCards(tx: Executor, run: AgentRun, requests: Paus
     }
   }
 
+  // What its requests wait for once approved: what it was told already waited here when it started (ADR 0182).
+  const afterIds = requests.approvals.length > 0 ? await heldHereIds(tx, run) : [];
   for (const approval of requests.approvals) {
     const meta = {
       ...bodyCode("approval_request", { title: approval.title }),
@@ -990,8 +1049,8 @@ export async function postPauseCards(tx: Executor, run: AgentRun, requests: Paus
       orgId: run.orgId,
       agentId: run.agentId,
       channelId: to.channelId,
-      threadId: to.threadId,
       threadRootId: approval.threadRootId,
+      runId: run.id,
       exceptId: approval.id,
     });
     if (joined && (await linkRunActions(tx, run.orgId, run.id, joined)) > 0) out.withReceipts.push(joined);
@@ -1000,6 +1059,7 @@ export async function postPauseCards(tx: Executor, run: AgentRun, requests: Paus
       .update(approvals)
       .set({
         messageId,
+        afterIds,
         // A routine's approval lives where its card is: decided, announced and listed there.
         ...(brief ? { channelId: home.channelId, threadRootId: home.threadId ?? messageId } : {}),
       })
@@ -1012,7 +1072,7 @@ export async function postPauseCards(tx: Executor, run: AgentRun, requests: Paus
 }
 
 /** After the commit: the cards show up with their receipts, and who decides or answers hears them. */
-export async function publishPauseCards(deps: { db: Database; pubsub?: PubSub }, run: AgentRun, posted: PostedPause) {
+export async function publishPauseCards(deps: { db: Database; pubsub?: PubSub }, run: RunRow, posted: PostedPause) {
   const { db, pubsub } = deps;
   if (pubsub) {
     for (const m of await withWikiLinks(db, run.orgId, posted.messages.map(messageView))) {
@@ -1053,7 +1113,7 @@ export async function publishPauseCards(deps: { db: Database; pubsub?: PubSub },
  */
 export async function suspendRunForTool(
   deps: RunToolsDeps,
-  run: AgentRun,
+  run: RunRow,
   call: { id: string; name: string },
   gated: RunPause,
 ): Promise<ToolResult> {

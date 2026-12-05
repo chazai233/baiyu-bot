@@ -62,6 +62,7 @@ export const ICONS = {
   sound: [p("M4 9.5v5h3.5l5 4.5V5L7.5 9.5Z"), p("M16 9a4.2 4.2 0 0 1 0 6M18.6 6.4a7.8 7.8 0 0 1 0 11.2")],
   target: [c(12, 12, 8), c(12, 12, 4), c(12, 12, 0.8, true)],
   list: [p("M9 6.5h11M9 12h11M9 17.5h11"), p("M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01", 2.6)],
+  filter: [p("M4 7h16M7 12h10M10 17h4")],
   reply: [p("M4 5h16v9H11l-4 3.5V14H4Z"), p("M9 9h6")],
   copy: [r(8, 8, 11.5, 11.5, 2.5), p("M5 15.5V6.5A1.5 1.5 0 0 1 6.5 5h9")],
   link: [
@@ -202,6 +203,8 @@ export const ICONS = {
   swap: [p("M4.8 8.4h13.8M15.6 5.4l3 3-3 3M19.2 15.6H5.4M8.4 12.6l-3 3 3 3")],
   // A menu's mark after a row's value (the system's pop-up button): a chevron up over a chevron down.
   updown: [p("m8 9.5 4-4 4 4M8 14.5l4 4 4-4")],
+  /** The reorder handle at a row's end, as the system's own. */
+  grip: [p("M5 8.5h14M5 12h14M5 15.5h14")],
   // `down` turned over: Ordenar's ▲ on a cargo.
   up: [p("M12 19V5M6 11l6-6 6 6")],
   // The cargos' icons (ADR 0085 `ROLE_ICONS`) the phone didn't draw yet, the web's on this grid, and Todos' and the

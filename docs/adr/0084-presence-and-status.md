@@ -1,6 +1,6 @@
 # 0084. Presence and written status, for people and agents
 
-- Status: Accepted (built: the server, the shared client, §7–§11, the web and the phone app). Addendum 2026-10-31: a run reads how its teammates are now. Addendum 2026-11-13: an agent's face says its work, and its work shows where it was handed off
+- Status: Accepted (built: the server, the shared client, §7–§11, the web and the phone app). Addendum 2026-10-31: a run reads how its teammates are now. Addendum 2026-11-13: an agent's face says its work, and its work shows where it was handed off. Addendum 2026-11-24: idle agents read idle
 - Date: 2026-10-30
 - Code: `packages/engine/src/member-status.ts`, `packages/engine/src/agent-status.ts` (`loadAgentStatuses`, `statusCandidates`, `statusQuestions`, `askRunStatus`, `startRunStatus`, `followWork`, `set_status`; called from `executor.ts` and `run-tools.ts` `invokeWithChip`), `packages/engine/src/judge.ts` (`score`), `packages/engine/src/team.ts` (`find_agent`), `packages/engine/src/tools/run-policy.ts` (kind `self`), `packages/db/src/schema/tenancy.ts` (`organization_members.availability`, `status_*`), `packages/db/src/schema/agents.ts` (`agents.status_*`), `apps/server/src/routes/app/management.ts` (`/people`, `PUT …/me/status`), `apps/server/src/routes/app/agents.ts` (`GET …/agent-status`), `apps/server/src/realtime/ws.ts`; shared: `packages/client/src/lib/presence.ts`, `packages/ui/src/presence/badge.ts`; web: `packages/ui` `PresenceBadge` (Avatar `presence`), `apps/web/src/components/StatusDialog.tsx`, `Presence.tsx`, `hooks/usePresence.ts`; phone: `apps/mobile/src/ui/PresenceBadge.tsx`, `src/features/status/*` (route `/me/status`)
 
@@ -95,3 +95,41 @@ work; "Ausente" told people an agent due back later was gone.
     whichever run spoke last (`set_status` included), so it could carry someone else's private conversation. Out of
     office still says so to everyone.
 
+## Addendum (2026-11-24): idle agents read idle
+
+Every agent read "Disponível" all day: the apps drew the server's `away` as free (§16), a run parked on an approval or an
+answer for days kept it `online`, and the right hand was never away (§15).
+
+22. **Away after 10 minutes** (`AGENT_AWAY_AFTER_MS`, was 30) since its last run ended, or since it was made. A run that
+    only waits (an approval, an answer, its computer) counts from its last change (`updated_at`), so a parked one stops
+    keeping it online after 10 minutes; its wait line stays (§11). The right hand idles too: replaces §15's exception.
+23. **The face says it**: `AgentFace` gains `away`, drawn with the people's away badge and worded "Inativo" (`presence.idle`),
+    never a person's "Ausente" (it reads as gone) and never asleep or on standby. Working, waiting on you, out of office
+    and offline come first, as in §16, so work always shows. Web and phone read it from `agentPresenceShown`.
+24. **Agents read it too**: `find_agent` says "idle, answers when called", never "away": a mention or `ask_agent`
+    reaches an idle agent at once, and most agents are idle most of the time.
+
+## Addendum (2026-12-03): an agent at work wears its aura
+
+Each surface had its own sign of an agent at work: a ring round the face in some lists, a halo pulsing on small faces,
+a 3×3 pixel spinner beside a face or in its place, the "working" badge, and a group's one spinner in the first agent's
+colour. Two agents at work side by side read differently, and a row's steps and its failed calls crowded what it does
+now.
+
+25. **One sign, the aura** (`WORK_AURA`, `packages/ui/src/agent/aura.ts`): a fine line in the agent's own body tones
+    right outside its face's tile, following its corners, `workAuraWidth` wide (1.5 px on the small faces up to 3 on
+    the largest), crisp, no blur and no gap, that breathes once a lap, with a brighter light running round it. A
+    blurred band a few pixels past the face read as a smudge round it, warm tones most of all, so the sign is a line.
+    The face draws it itself: the web's `Avatar` (`AgentAura`, a box past the face by the width with its middle masked
+    out) while thinking or writing (or `running`), the phone's `AgentFace` (`AuraFace`, the tile and the grown tile as
+    one Skia shape on the UI thread) in "run" or "think" (or `aura`). Its "working" badge goes while it wears it. Still
+    under reduced motion (the line alone, stronger); paused off screen. It replaces the ring and the halo.
+26. **One sign per agent.** A spinner, a turning chip or a band beside a face that already says it goes. In a group each
+    face wears its own, never one sign in the first agent's colour. Where an agent's work showed only as a spinner, its
+    face in its aura takes its place. What is no agent's work (sending a file, a button waiting, a page loading) keeps a
+    neutral loader.
+27. **The working row says only what the agent does now**: its face in its aura with the app it is in now as a mark on
+    its corner (`barApp`: its last call to an app, held `BAR_APP_HOLD_MS` past its end so a burst of calls reads as
+    one), then one line. No trail of past steps (its reply's block holds them, failures included) and, on the web, no
+    stop on the row: the composer's stop is there. The phone keeps "Parar" on its line, its one stop while the rows
+    are out of view.

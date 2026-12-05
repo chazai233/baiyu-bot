@@ -13,7 +13,8 @@ import { canonicalResource } from "./oauth-mcp";
  *
  * A preset marked `soon` is one whose vendor doesn't accept the registration
  * yet (its redirect URI or client name, or registration itself is limited to
- * clients the vendor approved); it stays `soon` until the vendor does.
+ * clients the vendor approved); it stays `soon` until the vendor does. Meta
+ * Ads isn't: it takes an admin's own Meta app (ADR 0016, 2026-11-21).
  * Calendly accepts only letters, digits, hyphens and spaces in the client
  * name: `ensureOAuthClient` registers it again without the dot.
  *
@@ -47,6 +48,11 @@ export interface McpPreset {
   readTools?: readonly string[];
   /** The vendor hasn't approved agentes.chat yet: listed greyed out ("Em breve"), not connectable in one click. */
   soon?: true;
+  /**
+   * The vendor's server takes only an app the workspace made there (ADR 0016's own client), so it isn't one click:
+   * the Composio way goes first when this server has Composio, and the server stays the way without it.
+   */
+  ownAppOnly?: true;
   /**
    * The Cloud offers OAuth only, no API key: the vendor's terms forbid an app asking its users for their token
    * (Intercom: "Never ask users for their Access Tokens", developers.intercom.com, Authentication). Self-hosted, a
@@ -136,7 +142,7 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     id: "drive",
     category: "docs",
     label: "Google Drive",
-    description: "Google Drive files and folders: search, read, create and share.",
+    description: "Google Drive files and folders: search, read, create, upload and share.",
     icon: "drive",
     serverUrl: composioToolkitUrl("googledrive"),
     // One billed call names the account: its Google address.
@@ -156,6 +162,7 @@ export const MCP_PRESETS: readonly McpPreset[] = [
         "GOOGLEDRIVE_DOWNLOAD_FILE",
         "GOOGLEDRIVE_EXPORT_GOOGLE_WORKSPACE_FILE",
         "GOOGLEDRIVE_CREATE_FILE_FROM_TEXT",
+        "GOOGLEDRIVE_UPLOAD_FILE",
         "GOOGLEDRIVE_CREATE_FOLDER",
         "GOOGLEDRIVE_MOVE_FILE",
         "GOOGLEDRIVE_CREATE_COMMENT",
@@ -224,7 +231,7 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     id: "onedrive",
     category: "docs",
     label: "OneDrive",
-    description: "OneDrive files and folders (Microsoft 365).",
+    description: "OneDrive files and folders (Microsoft 365): search, read, create and upload.",
     icon: "onedrive",
     serverUrl: composioToolkitUrl("one_drive"),
     composio: {
@@ -239,6 +246,7 @@ export const MCP_PRESETS: readonly McpPreset[] = [
         "ONE_DRIVE_GET_ITEM",
         "ONE_DRIVE_DOWNLOAD_FILE",
         "ONE_DRIVE_ONEDRIVE_CREATE_TEXT_FILE",
+        "ONE_DRIVE_ONEDRIVE_UPLOAD_FILE",
         "ONE_DRIVE_ONEDRIVE_CREATE_FOLDER",
         "ONE_DRIVE_MOVE_ITEM",
         "ONE_DRIVE_COPY_ITEM",
@@ -556,18 +564,59 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     serverUrl: "https://mcp.zapier.com/api/mcp/mcp",
   },
   {
+    // TikTok for Business' own server, every tool at once (the big ones reach agents as a directory).
+    id: "tiktok-ads",
+    category: "marketing",
+    label: "TikTok Ads",
+    description: "TikTok ad campaigns, ad groups, ads and their results.",
+    icon: "tiktok",
+    serverUrl: "https://business-api.tiktok.com/open_mcp/tt-ads-mcp-flat",
+  },
+  {
     id: "canva",
     category: "marketing",
     label: "Canva",
     description: "Canva designs and templates.",
     icon: "canva",
     serverUrl: "https://mcp.canva.com/mcp",
+    // Its server registers any client, then refuses the sign-in of one whose redirect URI Canva hasn't listed
+    // ("Invalid redirect URI." at `/authorize`, checked 2026-11-22).
+    soon: true,
+    // Left out: deleting assets and folders, and uploads from a file (an image comes in by its address).
+    composio: {
+      toolkit: "canva",
+      version: "20261116_00",
+      auth: "managed",
+      actions: [
+        "CANVA_LIST_USER_DESIGNS",
+        "CANVA_FETCH_DESIGN_METADATA_AND_ACCESS_INFORMATION",
+        "CANVA_LIST_DESIGN_PAGES_WITH_PAGINATION",
+        "CANVA_LIST_FOLDER_ITEMS_BY_TYPE_WITH_SORTING",
+        "CANVA_ACCESS_USER_SPECIFIC_BRAND_TEMPLATES_LIST",
+        "CANVA_RETRIEVE_BRAND_TEMPLATE_DATASET_DEFINITION",
+        "CANVA_GET_DESIGNS_DESIGNID_COMMENTS_THREADID",
+        "CANVA_GET_DESIGN_COMMENT_REPLIES",
+        "CANVA_GET_DESIGNS_DESIGNID_EXPORT_FORMATS",
+        "CANVA_POST_DESIGNS",
+        "CANVA_POST_EXPORTS",
+        "CANVA_GET_DESIGN_EXPORT_JOB_RESULT",
+        "CANVA_CREATE_URL_ASSET_UPLOAD_JOB",
+        "CANVA_GET_URL_ASSET_UPLOADS_JOBID",
+        "CANVA_INITIATE_CANVA_DESIGN_AUTOFILL_JOB",
+        "CANVA_RETRIEVE_DESIGN_AUTOFILL_JOB_STATUS",
+        "CANVA_CREATE_DESIGN_RESIZE_JOB",
+        "CANVA_RETRIEVE_DESIGN_RESIZE_JOB_STATUS",
+        "CANVA_POST_DESIGNS_DESIGNID_COMMENTS",
+        "CANVA_POST_DESIGNS_DESIGNID_COMMENTS_THREADID_REPLIES",
+      ],
+    },
   },
   {
-    id: "gitlab",
+    // `gitlab` is the git host (ADR 0227): repositories and merge requests through our proxy.
+    id: "gitlab-mcp",
     category: "dev",
-    label: "GitLab",
-    description: "GitLab.com projects, merge requests, issues and pipelines.",
+    label: "GitLab (issues and pipelines)",
+    description: "GitLab.com issues, merge requests and pipelines, through GitLab's own server.",
     icon: "gitlab",
     serverUrl: "https://gitlab.com/api/v4/mcp",
   },
@@ -586,6 +635,14 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     description: "Prisma Postgres databases, backups and queries.",
     icon: "prisma",
     serverUrl: "https://mcp.prisma.io/mcp",
+  },
+  {
+    id: "planetscale",
+    category: "dev",
+    label: "PlanetScale",
+    description: "PlanetScale databases, branches, schema, queries and Insights.",
+    icon: "planetscale",
+    serverUrl: "https://mcp.pscale.dev/mcp/planetscale",
   },
   {
     id: "netlify",
@@ -619,6 +676,47 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     description: "Datadog logs, metrics, monitors and incidents (US1 site).",
     icon: "datadog",
     serverUrl: "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
+  },
+  {
+    id: "datadog-us3",
+    category: "dev",
+    label: "Datadog (US3)",
+    description: "Datadog logs, metrics, monitors and incidents (US3 site, us3.datadoghq.com).",
+    icon: "datadog",
+    // Each Datadog site has its own server, and an account signs in only at its own site's (checked 2026-11-25).
+    serverUrl: "https://mcp.us3.datadoghq.com/api/unstable/mcp-server/mcp",
+  },
+  {
+    id: "datadog-us5",
+    category: "dev",
+    label: "Datadog (US5)",
+    description: "Datadog logs, metrics, monitors and incidents (US5 site, us5.datadoghq.com).",
+    icon: "datadog",
+    serverUrl: "https://mcp.us5.datadoghq.com/api/unstable/mcp-server/mcp",
+  },
+  {
+    id: "datadog-eu",
+    category: "dev",
+    label: "Datadog (EU)",
+    description: "Datadog logs, metrics, monitors and incidents (EU site, app.datadoghq.eu).",
+    icon: "datadog",
+    serverUrl: "https://mcp.datadoghq.eu/api/unstable/mcp-server/mcp",
+  },
+  {
+    id: "datadog-ap1",
+    category: "dev",
+    label: "Datadog (AP1)",
+    description: "Datadog logs, metrics, monitors and incidents (AP1 site, ap1.datadoghq.com).",
+    icon: "datadog",
+    serverUrl: "https://mcp.ap1.datadoghq.com/api/unstable/mcp-server/mcp",
+  },
+  {
+    id: "datadog-ap2",
+    category: "dev",
+    label: "Datadog (AP2)",
+    description: "Datadog logs, metrics, monitors and incidents (AP2 site, ap2.datadoghq.com).",
+    icon: "datadog",
+    serverUrl: "https://mcp.ap2.datadoghq.com/api/unstable/mcp-server/mcp",
   },
   {
     id: "grafana",
@@ -948,8 +1046,48 @@ export const MCP_PRESETS: readonly McpPreset[] = [
     label: "Meta Ads",
     description: "Meta (Facebook and Instagram) ad campaigns and results.",
     icon: "meta",
+    // Meta's server takes only apps a business made in Meta for Developers. Without this server's own Meta app (the
+    // native connector, ADR 0170) it connects through Composio's own Meta app when this server has Composio, else an
+    // admin pastes theirs (`setOwnOAuthClient`).
     serverUrl: "https://mcp.facebook.com/ads",
-    soon: true,
+    ownAppOnly: true,
+    account: { tool: "METAADS_GET_USER", args: { fields: "id,name" }, id: ["id"], name: "name" },
+    // Creating and editing campaigns, ad sets and ads can turn them on or change a budget (their `status` and budget
+    // arguments), so those ask, as turning one on does; deleting asks by its words.
+    composio: {
+      toolkit: "metaads",
+      version: "20261204_00",
+      auth: "managed",
+      actions: [
+        "METAADS_GET_AD_ACCOUNTS",
+        "METAADS_LIST_CAMPAIGNS",
+        "METAADS_READ_ADSETS",
+        "METAADS_LIST_ADS",
+        "METAADS_LIST_AD_CREATIVES",
+        "METAADS_GET_INSIGHTS",
+        "METAADS_LIST_LEADS",
+        "METAADS_LIST_CUSTOM_AUDIENCES",
+        "METAADS_LIST_PROMOTABLE_PAGES",
+        "METAADS_LIST_TARGETING_SEARCH",
+        "METAADS_UPLOAD_AD_IMAGE",
+        "METAADS_CREATE_AD_CREATIVE",
+        "METAADS_CREATE_CAMPAIGN",
+        "METAADS_CREATE_AD_SET",
+        "METAADS_CREATE_AD",
+        "METAADS_UPDATE_CAMPAIGN",
+        "METAADS_UPDATE_AD_SET_TARGETING",
+        "METAADS_RENAME_AD_OBJECT",
+        "METAADS_SET_AD_OBJECT_STATUS",
+        "METAADS_DELETE_AD_OBJECT",
+      ],
+      ask: [
+        "METAADS_CREATE_CAMPAIGN",
+        "METAADS_CREATE_AD_SET",
+        "METAADS_CREATE_AD",
+        "METAADS_UPDATE_CAMPAIGN",
+        "METAADS_SET_AD_OBJECT_STATUS",
+      ],
+    },
   },
   {
     id: "klaviyo",

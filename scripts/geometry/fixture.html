@@ -7,10 +7,14 @@
   .float > .thread-panel__scrim { position: fixed; top: 0; right: 0; bottom: 0; }
   .float > .thread-panel.bad-floating { top: 0; right: 0; bottom: 0; }
   .float > .thread-panel__scrim.bad-floating { left: 300px; }
-  .float > .thread-panel.good-floating { top: 10px; right: 10px; bottom: 10px; }
+  .float > .thread-panel.good-floating { top: 8px; right: 8px; bottom: 8px; }
   .float > .thread-panel__scrim.good-floating { left: 0; }
-  .bad-btngap--plateclick > .ac-btn::before { pointer-events: auto !important; }
-  @media (pointer: coarse) { .bad-btngap--plateclick { column-gap: 32px; } }
+  .fx-row { position: relative; padding: 8px 12px; }
+  .fx-row::before { content: ""; position: absolute; z-index: -1; border-radius: 10px; }
+  .bad-platein::before { inset: 2px -10px; }
+  .bad-platein--line { border-top: 1px solid #ccc; }
+  .bad-platein--line::before, .good-platein::before { inset: 0; }
+  .bad-cardbleed, .good-cardbleed { margin-inline: calc(-1 * var(--card-pad)); }
 </style>
 <div class="box bad-edge inline" style="height: 40px; justify-content: space-between"><span>Row</span><span class="ac-btn" style="height: 36px">Abrir</span></div>
 <div class="box good-edge inline" style="height: 60px; padding: 0 12px; justify-content: space-between"><span>Row</span><span class="ac-btn" style="height: 36px">Abrir</span></div>
@@ -18,7 +22,7 @@
 <span class="ac-token bad-pad" style="display: inline-flex; border: 1px solid #000; padding: 0 20px 0 4px">suporte@acme.com</span>
 <span class="ac-token good-pad" style="display: inline-flex; border: 1px solid #000; padding: 0 10px">suporte@acme.com</span>
 <span class="ac-chip good-pad" style="display: inline-flex; width: 80px; border: 1px solid #000; padding: 0 8px"><span style="min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">Lê e manda tarefas</span></span>
-<div style="width: 200px"><button type="button" class="cal-chip cal-chip--run good-pad" style="width: 100%; background: #e3eefd">Diária 1 07:00</button></div>
+<div style="width: 200px"><button type="button" class="cal-chip cal-chip--moment good-pad" style="width: 100%; background: #e3eefd">Ligar para o banco 07:00</button></div>
 
 <div class="bad-clipped" style="width: 60px; overflow: hidden; white-space: nowrap">Um texto bem mais longo que a caixa dele</div>
 <div class="good-clipped" style="width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">Um texto bem mais longo que a caixa dele</div>
@@ -30,6 +34,7 @@
 
 <div class="inline" style="width: 200px; height: 30px"><div class="bad-overlap" style="width: 120px; flex: none">Um texto</div><div style="margin-left: 0; width: 120px; flex: none; transform: translateX(-60px)">Outro texto</div></div>
 <div class="inline" style="width: 300px; height: 30px"><div class="good-overlap" style="width: 120px; flex: none">Um texto</div><div style="width: 120px; flex: none">Outro texto</div></div>
+<div style="display: grid; width: 200px; height: 30px"><div class="good-overlap--stack" style="grid-area: 1 / 1; width: 120px">Um texto</div><div style="grid-area: 1 / 1; width: 120px; transform: translateX(40px)">Outro texto</div></div>
 
 <div class="inline" style="width: 260px; align-items: flex-start"><span style="flex: none; width: 24px">i</span><span style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span class="bad-wordwrap">Não consegui chamar o <b>Atlas</b>: só quem cuida dele pode</span></span><span style="flex: none; white-space: nowrap">Deixar Ana falar com ele</span></div>
 <div class="inline" style="width: 260px; flex-wrap: wrap; align-items: flex-start"><span style="flex: none; width: 24px">i</span><span style="flex: 1 1 10em; min-width: 0; display: flex; flex-direction: column"><span class="good-wordwrap">Não consegui chamar o <b>Atlas</b>: só quem cuida dele pode</span></span><span style="flex: none; margin-inline-start: auto; white-space: nowrap">Deixar Ana falar com ele</span></div>
@@ -75,6 +80,8 @@
 
 <div class="inline" style="gap: 10px; width: 400px"><span class="bad-touch">#2</span><div style="flex: 1; cursor: text; margin-left: -10px; padding-left: 10px">Subir app iOS</div></div>
 <div class="inline" style="gap: 8px; width: 400px"><span class="good-touch">#2</span><div style="flex: 1; cursor: text; padding-left: 8px">Subir app iOS</div></div>
+<!-- A split control's words and its button, one frame with a hairline between: one control, neither touching nor on a row's edge. -->
+<div class="ac-split good-touch--split good-edge--split" style="margin: 8px; height: 32px"><span class="inline" style="padding: 0 12px">Claude</span><button type="button" class="ac-btn ac-btn--sm">Conta deste computador</button></div>
 
 <div class="float"><div class="thread-panel__scrim bad-floating"></div><aside class="thread-panel bad-floating">Uma conversa</aside></div>
 <div class="float"><div class="thread-panel__scrim good-floating"></div><aside class="thread-panel good-floating">Outra conversa</aside></div>
@@ -163,6 +170,7 @@
 <div class="ac-menu good-menuitem" role="menu" style="position: relative; width: 220px; max-height: none"><div role="menuitem" class="ac-menu__item">Renomear</div><div role="menuitem" class="ac-menu__item">Apagar</div></div>
 <div class="ac-menu good-menuitem--wrap" role="menu" style="position: relative; width: 200px; max-height: none"><div role="menuitem" class="ac-menu__item"><span class="ac-menu__label"><span>Gerenciador de tarefas</span><span class="ac-menu__desc">O que cada agente faz agora, e parar o que precisar</span></span></div><div role="menuitem" class="ac-menu__item"><span class="ac-menu__label"><span>Painéis</span><span class="ac-menu__desc">Números do time</span></span></div></div>
 <div class="ac-menu good-menuitem--face" role="menu" style="position: relative; width: 280px; max-height: none"><div style="display: flex; align-items: center; gap: 12px; padding: 10px 10px 8px"><div role="menuitem" class="ac-face-edit good-rim--face" aria-label="Trocar foto"><span class="ac-avatar ac-avatar--lg ac-avatar--framed" aria-hidden="true"><span class="ac-avatar__initials">WL</span></span><span class="ac-face-edit__glyph" aria-hidden="true"></span></div><span>Walter Lima</span></div><div role="separator" class="ac-menu__separator"></div><div role="menuitem" class="ac-menu__item">Editar perfil</div><div role="menuitem" class="ac-menu__item">Sair</div></div>
+<div class="ac-menu ac-menu--dropdown good-menuitem--glyph" role="menu" style="position: relative; width: 280px; max-height: none"><div role="menuitem" class="ac-menu__item"><span class="ac-menu__leading" aria-hidden="true"><span class="ac-avatar ac-avatar--sm"><span class="ac-avatar__initials">WL</span></span></span><span class="ac-menu__label">Walter Lima</span></div><div role="menuitem" class="ac-menu__item"><svg class="ac-icon" width="16" height="16" aria-hidden="true"></svg><span class="ac-menu__label"><span>Adicionar outra conta</span><span class="ac-menu__desc">O login de outra pessoa em chat.example.com, junto com o seu</span></span></div></div>
 <div class="ac-palette__list bad-menuitem--palette" role="listbox" style="width: 300px"><div role="presentation"><div class="ac-menu__heading" role="presentation">Ir para</div><div role="option" class="ac-menu__item ac-palette__item" style="min-height: 40px"><span class="ac-palette__label">Conectores</span></div><div role="option" class="ac-menu__item ac-palette__item" style="min-height: 40px"><span class="ac-palette__label">Skills</span></div></div></div>
 <div class="ac-palette__list good-menuitem--palette" role="listbox" style="width: 300px"><div role="presentation"><div class="ac-menu__heading" role="presentation">Ir para</div><div role="option" class="ac-menu__item ac-palette__item"><span class="ac-palette__label">Conectores</span></div><div role="option" class="ac-menu__item ac-palette__item"><span class="ac-palette__label">Skills</span></div></div></div>
 
@@ -218,7 +226,6 @@
 <div class="ac-acts good-btngap--acts"><button type="button" class="ac-btn ac-btn--primary ac-btn--sm">Salvar</button><button type="button" class="ac-btn ac-btn--sm">Testar</button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm">Cancelar</button></div>
 <div class="ac-acts bad-btngap--acticons" style="column-gap: 32px"><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Lembrar depois"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Feito"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button></div>
 <div class="ac-acts bad-btngap--acthit"><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" style="width: 32px; padding: 0; justify-content: center; margin-inline-end: -16px" aria-label="Lembrar depois"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" style="width: 32px; padding: 0; justify-content: center; margin-inline-start: -8px" aria-label="Feito"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button></div>
-<div class="ac-acts bad-btngap--plateclick"><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Lembrar depois"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Feito"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button></div>
 <div class="ac-acts good-btngap--acticons"><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Mais ações"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon ac-btn--glyph" style="--glyph-air: 4px" aria-label="Fechar"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button></div>
 <div class="wiki-bar good-btngap--format" role="toolbar" style="display: flex; gap: 2px"><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Negrito"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button><button type="button" class="ac-btn ac-btn--ghost ac-btn--sm ac-btn--icon" aria-label="Itálico"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button></div>
 
@@ -244,9 +251,9 @@
 <div style="background: #fff; padding: 4px"><span class="sidebar__unread good-countfill" style="display: inline-block; background: #c62828; color: #fff">3</span></div>
 <div style="background: #fff; padding: 4px"><span class="sidebar__unread sidebar__unread--quiet good-countfill--quiet" style="display: inline-block; background: #eee; color: #000">12</span></div>
 
-<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 216px; min-height: 60px">Planejamento</button><div class="cal-week__runs bad-calstack" style="top: 20px; left: 2px; width: 216px"><button type="button" class="cal-chip cal-chip--run">Diária 1 07:00</button></div></div>
-<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 106px; min-height: 60px">Planejamento</button><div class="cal-week__runs good-calstack" style="top: 20px; left: 112px; width: 106px"><button type="button" class="cal-chip cal-chip--run">Diária 1 07:00</button></div></div>
-<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 216px; min-height: 30px; height: 80px">Planejamento trimestral com a diretoria</button><div class="cal-week__runs good-calstack--grown" style="top: 50px; left: 2px; width: 216px"><button type="button" class="cal-chip cal-chip--run">Diária 1 07:00</button></div></div>
+<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 216px; min-height: 60px">Planejamento</button><div class="cal-week__moment bad-calstack" style="top: 20px; left: 2px; width: 216px"><button type="button" class="cal-chip cal-chip--moment">Ligar para o banco 07:00</button></div></div>
+<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 106px; min-height: 60px">Planejamento</button><div class="cal-week__moment good-calstack" style="top: 20px; left: 112px; width: 106px"><button type="button" class="cal-chip cal-chip--moment">Ligar para o banco 07:00</button></div></div>
+<div class="cal-week__col" style="position: relative; height: 120px; width: 220px"><button type="button" class="cal-chip cal-chip--block" style="top: 10px; left: 2px; width: 216px; min-height: 30px; height: 80px">Planejamento trimestral com a diretoria</button><div class="cal-week__moment good-calstack--grown" style="top: 50px; left: 2px; width: 216px"><button type="button" class="cal-chip cal-chip--moment">Ligar para o banco 07:00</button></div></div>
 <main class="shell__main" style="display: block; height: auto; overflow: visible"><div class="page page--full" style="padding: var(--page-top) var(--page-x)"><div class="bad-bleed" style="overflow-x: auto"><div style="width: 2000px; height: 24px">A fazer · Em andamento · Em revisão · Feito</div></div><div class="bad-bleed bad-bleed--ring" style="overflow-x: auto; margin: 0 -4px; padding: 4px"><div style="width: 2000px; height: 24px">Pessoas · Prioridade · Prazo</div></div><div class="good-bleed" style="overflow-x: auto; margin: 0 calc(-1 * var(--page-x)); padding: 0 var(--page-x)"><div style="width: 2000px; height: 24px">A fazer · Em andamento · Em revisão · Feito</div></div><div class="good-bleed good-bleed--surface" style="overflow-x: auto; background: #eee"><div style="width: 2000px; height: 24px">Um bloco de código</div></div><div style="padding: 12px; box-shadow: 0 0 0 1px #000"><div class="good-bleed good-bleed--card" style="overflow-x: auto"><div style="width: 2000px; height: 24px">Num cartão</div></div></div><div class="good-bleed good-bleed--fits" style="overflow-x: auto"><div style="height: 24px">Cabe</div></div></div></main>
 
 <div style="width: 400px; padding: 24px 0"><div class="ac-msg__text" style="position: relative; width: 40px; padding: 8px 8px 24px; background: #eee; font-size: 14px">Oi<span class="ac-msg__stamp bad-stampout" style="position: absolute; right: 10px; bottom: 4px; font-size: 11px; white-space: nowrap">13:43 · 1 min 46 s</span></div></div>
@@ -274,3 +281,26 @@
 <div class="good-strayend--inset" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 240px"><span style="flex: 1 1 auto">Aprovado por você</span><span style="flex: 1 1 100%; margin-left: 32px">Executou às 10:02</span></div>
 <div class="good-strayend--control" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 180px"><span>Avisar por e-mail</span><button type="button" class="ac-btn ac-btn--sm" style="margin-left: auto">Ativar</button></div>
 <div class="bad-strayend--status" style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 180px"><span>Importar do Slack</span><span class="ac-chip" style="margin-left: auto">Concluído</span></div>
+<!-- A form's column filled: a picker that takes its content's width in a dialog's body is short of the column. -->
+<div class="ac-dialog__body" style="display: flex; flex-direction: column; width: 300px"><div class="bad-formfill" style="align-self: flex-start"><div class="ac-field"><div class="ac-select"><button type="button" class="ac-select__trigger"><span class="ac-select__value">Ada</span></button></div></div></div></div>
+<div class="ac-dialog__body" style="display: flex; flex-direction: column; width: 300px"><div class="good-formfill"><div class="ac-field"><div class="ac-select"><button type="button" class="ac-select__trigger"><span class="ac-select__value">Ada</span></button></div></div></div></div>
+<!-- A picture's box: sized before it loads, or 0 tall until it does. -->
+<div style="width: 200px"><img class="bad-imgsize" src="data:," alt="" style="width: 100%"></div>
+<div style="width: 200px"><img class="good-imgsize" src="data:," alt="" width="200" height="100" style="width: 100%; height: auto"></div>
+<div style="width: 200px"><img class="good-imgsize--ratio" src="data:," alt="" style="width: 100%; aspect-ratio: 16 / 9"></div>
+<!-- A time on one line. -->
+<div style="width: 34px; font-size: 13px"><span class="bad-nowrapmeta fx-ev__time">10:42 PM</span></div>
+<div style="width: 34px; font-size: 13px"><span class="good-nowrapmeta fx-ev__time" style="white-space: nowrap">10:42 PM</span></div>
+<!-- A row's hover plate inside its own box, off the hairlines around it. -->
+<div style="width: 240px; margin: 16px; isolation: isolate"><div class="fx-row bad-platein">Opção</div></div>
+<div style="width: 240px; margin: 16px; isolation: isolate"><div class="fx-row bad-platein--line">Opção</div></div>
+<div style="width: 240px; margin: 16px; isolation: isolate"><div class="fx-row good-platein">Opção</div></div>
+<!-- One close: the kit's. -->
+<button type="button" class="bad-closebtn ac-btn ac-btn--ghost ac-btn--icon" aria-label="Fechar"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button>
+<button type="button" class="good-closebtn ac-btn ac-btn--ghost ac-btn--icon ac-btn--glyph ac-close" aria-label="Fechar"><svg width="16" height="16"><path d="M0 0h16v16H0z"/></svg></button>
+<!-- A part that reaches a card's edges, in a card or not. -->
+<div style="width: 240px; padding: 16px"><div class="bad-cardbleed">Linha</div></div>
+<div class="ac-card" style="width: 240px; --card-pad: 16px; padding: 16px"><div class="good-cardbleed">Linha</div></div>
+<!-- Every modal is the kit's dialog. -->
+<div role="dialog" aria-modal="true" class="bad-dialogshell" style="width: 120px; height: 40px">Janela</div>
+<div role="dialog" aria-modal="true" class="good-dialogshell ac-dialog" style="position: static; transform: none; width: 120px; height: 40px">Janela</div>

@@ -126,6 +126,8 @@ async function plansOnly(hub = fakeHub(), publicUrl = "http://localhost:3000") {
     status: "active",
     createdBy: f.owner.id,
     lastUsedAt: new Date(),
+    // "Atender todos": Dev answers teammates on this plan too, so their messages reach the router.
+    replyMode: "everyone",
   });
   await f.db
     .update(schema.agents)
@@ -156,6 +158,8 @@ describe("the author's own plan", () => {
       account: accountId,
     });
     expect(route?.system).toContain("This is a quick classification.");
+    // Routing never closes an agent's warm process: a busy sign-in is skipped.
+    expect(route).not.toHaveProperty("yieldIdle");
     expect(route?.prompt).toContain("alguém sabe se o deploy de ontem saiu?");
 
     const decision = await decisionOf(m.id);

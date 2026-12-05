@@ -9,6 +9,7 @@ import {
   type NoAiCard as NoAiCardMeta,
   noAiCardOf,
   noAiLineKey,
+  noAiLockedLine,
   planLineFix,
   planLineKey,
   planLinePasses,
@@ -29,7 +30,8 @@ import { router } from "@/ui/navigation";
 import { AskButtons, AskDone, AskFoot, AskNote, AskWaiting } from "../chat/asks";
 import { openTeamTemplates } from "../right-hand/TeamTemplates";
 import { useFailed } from "../routines/hooks";
-import { useDirectory, useMeId } from "../shared/hooks";
+import { useDirectory, useMeId, useOwnerRoles } from "../shared/hooks";
+import { ownerNameIn, ownsIn } from "../shared/owner";
 import { usePlanHold } from "./parts";
 
 type Answer = "pending" | "answering" | "still_missing";
@@ -95,6 +97,7 @@ export function NoAiCard({ message: m }: { message: Message }) {
   const status = useAiStatus(orgId);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const meId = useMeId();
+  const roles = useOwnerRoles();
   const hold = usePlanHold(orgId, org);
   const failed = useFailed();
   const card = noAiCardOf(m.meta);
@@ -109,17 +112,19 @@ export function NoAiCard({ message: m }: { message: Message }) {
   const plan = card.own ? planOfKind(card.own) : again;
   const state = aiStateOf(status.data, card.agentId);
   const ready = state !== undefined && state !== "no_ai" && answer !== "still_missing";
-  const mayAnswer = card.forUserId === meId || (meId !== null && agent?.ownerUserId === meId) || managesAgent(agent);
+  // Who asked, its owner (or one who holds the role that answers for it, ADR 0085, addendum of 2026-11-21) or an admin.
+  const mayAnswer = card.forUserId === meId || ownsIn(dir.memberById, meId, agent) || managesAgent(agent);
   const answering = answer === "answering";
   // The team's right hand on a plan that can't think now (ADR 0137 §7): one plain line, and the way to an API key.
   const planLine = card.planLine && !(planLinePasses(card.planLine) && state === "ready") ? card.planLine : null;
   const mayConnect = mayConnectAi(agent, meId, org);
   const fix = planLine ? planLineFix(planLine, agent, meId, org) : null;
-  const owner = agent?.ownerUserId ? dir.memberById.get(agent.ownerUserId)?.name.split(" ")[0] : undefined;
   const locked = (
     <EventPillText>
       <Text variant="footnote" tone="muted">
-        {!planLine && owner ? t("noAi.locked", { name, owner }) : t("noAi.lockedAdmins")}
+        {!planLine && agent
+          ? noAiLockedLine(t, agent, ownerNameIn(agent, dir.memberById, roles))
+          : t("noAi.lockedAdmins")}
       </Text>
     </EventPillText>
   );
@@ -137,7 +142,7 @@ export function NoAiCard({ message: m }: { message: Message }) {
         ? t("noAi.card.connected", { name })
         : answer === "still_missing"
           ? t("noAi.card.stillMissing", { name })
-          : t(noAiLineKey(card), agentGrammar(name));
+          : t(noAiLineKey(card), { ...agentGrammar(name), computer: card.computer });
   const answerNow = async () => {
     setAnswer("pending");
     try {
@@ -227,7 +232,8 @@ function KeptCard({ message: m, card, hold }: { message: Message; card: NoAiCard
   const name = agent?.name ?? t("channel.unknownAgent");
   const ai = aiStateOf(status.data, card.agentId);
   const state = keptCardState({ hold, paid: false, ready: ai !== undefined && ai !== "no_ai" });
-  const mayAnswer = card.forUserId === meId || (meId !== null && agent?.ownerUserId === meId) || managesAgent(agent);
+  // Who asked, its owner (or one who holds the role that answers for it, ADR 0085, addendum of 2026-11-21) or an admin.
+  const mayAnswer = card.forUserId === meId || ownsIn(dir.memberById, meId, agent) || managesAgent(agent);
   const replied = messages?.some(
     (x) => x.author.id === card.agentId && x.createdAt > m.createdAt && !noAiCardOf(x.meta),
   );

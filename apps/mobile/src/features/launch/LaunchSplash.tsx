@@ -19,8 +19,8 @@ import { effectOf } from "@/sky/Dither";
 import { paletteUniform } from "@/sky/math";
 import { Text } from "@/ui";
 import { fonts, useReducedMotion, useTheme } from "@/ui/theme";
+import { BRAND, LAUNCH, LOGO, launchesAtOnce, launchSkyTones, NATIVE_IMAGE, waitLine } from "./baiyu-logic";
 import { markRevealed } from "./launched";
-import { BRAND, LAUNCH, LOGO, launchesAtOnce, launchSkyTones, NATIVE_IMAGE, waitLine } from "./logic";
 
 /** The agent's canvas: room around the body for the turn and the breath. */
 const BOX = Math.ceil(LOGO * 1.5);
@@ -34,8 +34,8 @@ const SPRITE_CELLS = 9;
 export interface LaunchSplashProps {
   /** The session and the organization are known: it may leave (after its minimum). */
   ready: boolean;
-  /** The brand fonts are in (the name waits for them). */
-  fontsReady: boolean;
+  /** The brand fonts are in the app's build now, ready before the first frame. */
+  fontsReady?: boolean;
   /** Its first frame is up: the native launch image can go (they look the same). */
   onShown: () => void;
   /** It is gone. */
@@ -63,7 +63,7 @@ export interface LaunchSplashProps {
 /** The handover into the app, in seconds (this fork's own exit: the agent lifts away as the sky sinks). */
 const EXIT_S = 0.55;
 
-export function LaunchSplash({ ready, fontsReady, onShown, onDone, waiting, dusk = false }: LaunchSplashProps) {
+export function LaunchSplash({ ready, fontsReady = true, onShown, onDone, waiting, dusk = false }: LaunchSplashProps) {
   const { t } = useTranslation();
   const { colors: c, scheme } = useTheme();
   const reduced = useReducedMotion();

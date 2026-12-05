@@ -877,6 +877,8 @@ export function createBrowserLive(deps: BrowserLiveDeps) {
     refused: boolean;
     failed?: number;
     nowhere?: boolean;
+    /** The page's selection, read as the person's copy or cut keys reached it. */
+    copied?: string;
   }
   interface InputBatch {
     userId: string;
@@ -1064,6 +1066,11 @@ export function createBrowserLive(deps: BrowserLiveDeps) {
         if (!current.viewers.delete(viewer)) return;
         current.unsubscribe.get(viewer)?.();
         current.unsubscribe.delete(viewer);
+        // Their last view of it: what was checked for them goes (one entry per person and agent ever watched, else).
+        if (![...current.viewers].some((v) => v.userId === viewer.userId)) {
+          checked.delete(`${viewer.userId}:${agentId}`);
+          checked.delete(`control:${viewer.userId}:${agentId}`);
+        }
         const controller = current.controllerUserId;
         if (controller === viewer.userId && ![...current.viewers].some((v) => v.userId === controller)) {
           startGrace(agentId, current, controller);
@@ -1160,6 +1167,7 @@ export function createBrowserLive(deps: BrowserLiveDeps) {
         refused: false,
         ...(reply.failed ? { failed: reply.failed } : {}),
         ...(reply.nowhere ? { nowhere: true } : {}),
+        ...(typeof reply.copied === "string" ? { copied: reply.copied } : {}),
       };
     },
 

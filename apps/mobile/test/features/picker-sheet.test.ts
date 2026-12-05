@@ -29,11 +29,15 @@ describe("pickers are the app's sheet, never the system's alert list", () => {
     expect(menu).toContain("{ask.title ? <SheetTitle title={ask.title} /> : null}");
     expect(menu).toContain("<ActionList");
     const sheet = src("features/shared/PickerSheet.tsx");
-    // Faces for people and agents, a tile for icons, the check on the one in use, a search on long lists.
-    expect(sheet).toContain('<Face who={{ type: "person", id: lead.userId }} size={36} />');
-    expect(sheet).toContain("<AgentFace agentId={lead.agentId} size={36} framed live={live} />");
+    // Faces for people and agents (Material's 40dp list avatar on Android), a tile for icons, the check on the one in
+    // use, a search on long lists.
+    expect(sheet).toContain('<Face who={{ type: "person", id: lead.userId }} size={FACE} />');
+    expect(sheet).toContain("<AgentFace agentId={lead.agentId} size={FACE} framed live={live} />");
+    expect(sheet).toContain("const FACE = ANDROID ? 40 : 36;");
     expect(sheet).toContain("const SEARCH_FROM = 9;");
-    expect(sheet).toContain("haptics.selection();");
+    // A pick ticks on iOS; Android's lists give a pick none.
+    expect(sheet).toMatch(/const pickTick = \(\) => \{\s*if \(!ANDROID\) haptics\.selection\(\);\s*\};/);
+    expect(sheet.match(/pickTick\(\);/g)).toHaveLength(2);
   });
 
   test("the pickers go through pickOne, with who or what each option is", () => {
@@ -48,7 +52,8 @@ describe("pickers are the app's sheet, never the system's alert list", () => {
     // The audit's agent is one of many: it is picked on the shared agent picker's pushed screen instead
     // (settings-sweep.test.ts).
     for (const file of [
-      "features/me/MeScreen.tsx",
+      // Sons and Aparência, shared by Você and the settings search.
+      "features/me/pickers.ts",
       "features/routines/RoutineForm.tsx",
       "features/computer/usePickComputer.ts",
       "features/vault/VaultConnectScreen.tsx",
@@ -100,9 +105,10 @@ describe("every sheet is the system's own (TrueSheet), and a sheet's next step s
     expect(picker).toMatch(/setQuery\(""\);\s*setTyping\(false\);/);
   });
 
-  test("a pick's bar is the task sheets' bar: × at the left, the title centered; a menu of actions keeps no bar", () => {
+  test("a pick's bar is the task sheets' bar with no ×: the title centered; a menu of actions keeps no bar", () => {
     const picker = src("features/shared/PickerSheet.tsx");
-    expect(picker).toContain("<SheetBar title={ask.title} onClose={() => finish(null)} />");
+    // A pull down or a tap outside closes it, as the system's sheets.
+    expect(picker).toContain("<SheetBar title={ask.title} />");
     expect(picker).not.toContain('t("mobile.common.cancel")');
     expect(picker).toContain('ask?.mode === "pick" ? (');
   });
@@ -112,9 +118,21 @@ describe("every sheet is the system's own (TrueSheet), and a sheet's next step s
     const app = root("(app)/_layout.tsx");
     expect(app).toContain('from "@lodev09/react-native-true-sheet/navigation/expo-router"');
     expect(app).toContain('<Sheet.Screen name="(main)" />');
-    for (const name of ["new", "approval/[id]", "consultation/[id]", "chart", "code", "me/add-workspace"]) {
+    for (const name of ["new", "consultation/[id]", "chart", "code", "me/add-workspace"]) {
       expect({ name, sheet: app.includes(`<Sheet.Screen name="${name}"`) }).toEqual({ name, sheet: true });
     }
+    // A request and a question are no sheets: screens pushed among the app's own, with the system's back (ADR 0218 §6).
+    expect(app).not.toContain('name="approval/[id]"');
+    expect(existsSync(join(import.meta.dir, "../../app/(app)/approval/[id].tsx"))).toBe(false);
+    for (const route of ["approval/[id].tsx", "question/[id].tsx"]) {
+      expect({ route, pushed: existsSync(join(import.meta.dir, "../../app/(app)/(main,sheet)", route)) }).toEqual({
+        route,
+        pushed: true,
+      });
+    }
+    expect(root("(app)/(main,sheet)/approval/[id].tsx")).toContain(
+      '<ApprovalSheet id={id} refuse={mode === "refuse"} onClose={goBack} />',
+    );
     expect(root("(auth)/_layout.tsx")).toContain('<Sheet.Screen name="where" options={sheet(["auto"])} />');
     expect(src("ui/Sheet.tsx")).toContain("export function useRouteSheetOptions()");
     expect(src("ui/navigation.tsx")).not.toContain('presentation: "formSheet"');

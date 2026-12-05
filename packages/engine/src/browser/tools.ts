@@ -36,6 +36,8 @@ import { callWhenBack, type MachineCaller, MachineRequestError } from "../machin
 import { requestMadePassword, requestVaultKey, vaultUpdateText } from "../machine-provider";
 import { MachineOfflineError, MachinePausedError } from "../machines";
 import { missionOfRun } from "../mission-context";
+import { notifyComputerNoChrome } from "../notification-producers";
+import type { NotificationDeps } from "../notifications";
 import { isRightHand } from "../right-hand";
 import { machineScope, screenKey } from "../right-hand-seats";
 import { getSandboxSettings, SANDBOX_SCOPE, SandboxUnavailableError, withConnectedMachine } from "../sandbox";
@@ -137,7 +139,7 @@ export {
 import { publishChannelEvent } from "../events";
 import { cutText } from "../format";
 import { outboundRefusal } from "../outbound";
-import { releaseProfileTurns } from "../runs";
+import { releaseProfileTurns, replyThreadOf } from "../runs";
 import { neutralizeUntrusted } from "../untrusted";
 
 const { agents, agentRuns, secretRequests, users } = schema;
@@ -325,10 +327,24 @@ export async function reportChromeFailure(
   error: unknown,
   at: { orgId: string; agentId: string; runId?: string; machineId: string },
   now = Date.now(),
+  /** A Chrome missing on a person's computer is also told to them (`notifyComputerNoChrome`, once a day). */
+  tell?: NotificationDeps,
 ) {
-  if (!errors || !(error instanceof MachineRequestError) || error.code !== "browser_unavailable") return;
+  if (!(error instanceof MachineRequestError) || error.code !== "browser_unavailable") return;
   const kind = chromeFailureKind(error.message);
   if (!kind) return;
+  if (tell && kind === "missing") {
+    const machine = await hub?.status(at.machineId).catch(() => null);
+    if (machine && machine.kind !== "managed") {
+      await notifyComputerNoChrome(
+        tell,
+        { id: machine.id, orgId: machine.orgId, name: machine.name, pairedByUserId: machine.pairedByUserId ?? null },
+        new Date(now),
+        true,
+      ).catch(() => undefined);
+    }
+  }
+  if (!errors) return;
   const key = `${at.machineId}:${kind}`;
   if (now - (chromeReported.get(key) ?? Number.NEGATIVE_INFINITY) < CHROME_REPORT_EVERY_MS) return;
   // ponytail: per-process memory, so each replica reports once; a shared table if replicas multiply.
@@ -428,7 +444,7 @@ export function runnerFailureText(error: string | undefined, code?: string): str
     return "The page tried to send the password in its address, and the computer stopped that request: nothing was sent. Don't type it on that page again; tell the person the site's sign-in looks wrong.";
   }
   if (code === "not_code_field") {
-    return "Those aren't fields for a code (text, number or one-time-code boxes), so nothing was typed. Read the page and give the code's boxes, in order.";
+    return "Those aren't fields for a code (text, number or one-time-code boxes), so nothing was typed. Read the page and give the code's field, or its boxes in order.";
   }
   if (code === "unguarded") {
     return `The browser didn't confirm in time that it can keep the password out of the page's addresses, so nothing was typed. Running it again won't change that on this page: ask the person to type it themselves with ${ASK_PERSON_TOOL}.`;
@@ -443,7 +459,7 @@ export function runnerFailureText(error: string | undefined, code?: string): str
 
 /** After a browser that stopped answering: what the agent does, and doesn't, next. */
 const NOT_RESPONDING =
-  "Don't guess why and don't try again right away: tell the person the browser on that computer isn't responding, and that the agentes app's runner log there says why.";
+  "Don't guess why and don't try again right away: tell the person the browser on that computer isn't responding, and that the agentes.chat app's log there says why.";
 
 /** Why a secret can't be typed in the browser. */
 function secretMissingText(name: string, held: { site: string | null; gone?: boolean } | null) {
@@ -584,7 +600,7 @@ function tabsLine(t: BrowserTabs | undefined): string {
   for (const host of t.closed ?? []) counts.set(host, (counts.get(host) ?? 0) + 1);
   const closed = [...counts].map(([host, n]) => (n > 1 ? `${host} ×${n}` : host)).join(", ");
   return `\nTabs open: ${t.count}${list.length > 0 ? ` (${list.join("; ")})` : ""}.${
-    closed ? ` Closed to keep your tabs tidy: ${closed}, so the tab numbers from list changed.` : ""
+    closed ? ` Closed to keep your tabs tidy: ${closed}.` : ""
   }`;
 }
 
@@ -638,6 +654,10 @@ function trailOf(report: PlanReport) {
       };
     });
 }
+
+/** Before the browser: a connected app's own tools, when they can do it. */
+const APP_TOOLS_FIRST =
+  "When a connected app's tools can do the task (its API), use them instead: they take seconds where its site takes minutes.";
 
 /** A CSS selector rather than words (`#avatar`, `.dropzone input`, `input[type=file]`). */
 const CSS_SELECTOR = /^[\w-]*(?:[#.][\w-]+|\[[^\]]+\])/;
@@ -724,12 +744,7 @@ const STEP_SCHEMA: JsonSchema = {
 };
 
 /** A `browser_do` step from the model's input (unknown fields dropped). */
-function stepOf(v: unknown): ScreenStep | null {
-  const out = screenStepOf(v, VERBS);
-  // The browser scrolls the page: a scroll's target (scrolling over an element, on a desktop) isn't looked for.
-  if (out?.do === "scroll") delete out.target;
-  return out;
-}
+const stepOf = (v: unknown): ScreenStep | null => screenStepOf(v, VERBS);
 
 /** Without a judge, words can't be matched: only numbers and exact names work. */
 const NO_JUDGE: Judge = {
@@ -768,7 +783,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
     publishChannelEvent(deps.pubsub, {
       type: "agent.browser.waiting",
       channelId: ctx.channelId,
-      threadId: ctx.threadRootId === ctx.triggerMessageId ? null : ctx.threadRootId,
+      threadId: replyThreadOf(ctx),
       runId: ctx.runId,
       agentId: ctx.agentId,
       wait,
@@ -812,7 +827,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
 
   async function machineOf(ctx: ToolContext) {
     const mission = await missionOfRun(ctx);
-    return agentBrowserStatus(ctx.db, hub, ctx.orgId, ctx.agentId, mission?.machineId ?? null);
+    return agentBrowserStatus(ctx.db, hub, ctx.orgId, ctx.agentId, mission?.machineId ?? null, ctx);
   }
 
   /**
@@ -946,7 +961,10 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
           ctx.signal,
         );
       } catch (error) {
-        await reportChromeFailure(deps.errors, hub, error, { ...ids(ctx), machineId: status.machineId });
+        await reportChromeFailure(deps.errors, hub, error, { ...ids(ctx), machineId: status.machineId }, undefined, {
+          db: ctx.db,
+          pubsub: deps.pubsub,
+        });
         refuseIfOff(error, status);
         return { ok: false, text: explain(error, status.machineName) };
       }
@@ -989,7 +1007,10 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
             ctx.signal,
           );
         } catch (error) {
-          await reportChromeFailure(deps.errors, hub, error, { ...ids(ctx), machineId: status.machineId });
+          await reportChromeFailure(deps.errors, hub, error, { ...ids(ctx), machineId: status.machineId }, undefined, {
+            db: ctx.db,
+            pubsub: deps.pubsub,
+          });
           refuseIfOff(error, status);
           return [{ ok: false, text: explain(error, status.machineName) }];
         }
@@ -1494,7 +1515,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
   const definitions: ToolDefinition[] = [
     tool(
       "browser_do",
-      `${BROWSER_TOOL_INFO.browser_do.description} The fastest way to use the browser: write the whole task as \`steps\` in one call, from the \`open\` to the last click and wait, the way you'd do it by hand. You don't need to have seen a page to plan on it: name each target in words (\`the Email field\`, \`Export\`) and it is found on the page as it is at that step, even pages the plan reaches on its way. Give \`expect\` on steps whose result matters (\`signed in\`, \`the order is confirmed\`): it's checked, and the plan stops at the first step that fails or doesn't show what you expected, telling you why and what's on the page then, so you can go on from there. To report what the page says at the end, finish with a \`read\` step and \`find\` (\`the status message\`). ${changes}`,
+      `${BROWSER_TOOL_INFO.browser_do.description} ${APP_TOOLS_FIRST} The fastest way to use the browser: write the whole task as \`steps\` in one call, from the \`open\` to the last click and wait, the way you'd do it by hand. You don't need to have seen a page to plan on it: name each target in words (\`the Email field\`, \`Export\`) and it is found on the page as it is at that step, even pages the plan reaches on its way. Give \`expect\` on steps whose result matters (\`signed in\`, \`the order is confirmed\`): it's checked, and the plan stops at the first step that fails or doesn't show what you expected, telling you why and what's on the page then, so you can go on from there. To report what the page says at the end, finish with a \`read\` step and \`find\` (\`the status message\`). ${changes}`,
       {
         type: "object",
         properties: { steps: { type: "array", minItems: 1, maxItems: MAX_PLAN_STEPS, items: STEP_SCHEMA } },
@@ -1517,7 +1538,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
     ),
     tool(
       "browser_open",
-      `${BROWSER_TOOL_INFO.browser_open.description} The browser is yours alone and keeps its logins between runs. It answers with what you can act on there. To open a page and do something on it, use one browser_do that starts with \`open\` instead. To see a site as on a phone or a tablet (a responsive check), open it with \`viewport\`: \`phone\` is ${BROWSER_DEVICE_SIZES.phone.width}×${BROWSER_DEVICE_SIZES.phone.height} with touch and a phone's user agent, \`tablet\` ${BROWSER_DEVICE_SIZES.tablet.width}×${BROWSER_DEVICE_SIZES.tablet.height}; \`width\` and \`height\` set an exact size. Every tab keeps it (browser_read, browser_screenshot and the person watching see it) until you open with \`viewport\` \`desktop\` and no size, the window's own.`,
+      `${BROWSER_TOOL_INFO.browser_open.description} ${APP_TOOLS_FIRST} The browser is yours alone and keeps its logins between runs. It answers with what you can act on there. To open a page and do something on it, use one browser_do that starts with \`open\` instead. To see a site as on a phone or a tablet (a responsive check), open it with \`viewport\`: \`phone\` is ${BROWSER_DEVICE_SIZES.phone.width}×${BROWSER_DEVICE_SIZES.phone.height} with touch and a phone's user agent, \`tablet\` ${BROWSER_DEVICE_SIZES.tablet.width}×${BROWSER_DEVICE_SIZES.tablet.height}; \`width\` and \`height\` set an exact size. Every tab keeps it (browser_read, browser_screenshot and the person watching see it) until you open with \`viewport\` \`desktop\` and no size, the window's own.`,
       {
         type: "object",
         properties: {
@@ -1578,10 +1599,10 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
         properties: {
           action: { type: "string", enum: ["list", "open", "switch", "close"] },
           url: { type: "string", description: "For `open`: the address.", maxLength: 2048 },
-          index: {
-            type: "integer",
-            description: "For `switch` and `close`: the tab's number from `list`.",
-            minimum: 0,
+          tab: {
+            type: "string",
+            description: "For `switch` and `close`: the tab's id from `list` (`t2`), or its label.",
+            maxLength: 64,
           },
         },
         required: ["action"],
@@ -1589,7 +1610,12 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
       },
       async (input, ctx) => {
         const action = str(input.action);
-        const index = typeof input.index === "number" ? String(Math.max(0, Math.round(input.index))) : null;
+        // `agent-browser` takes a tab by id (`t2`), label or target id, never by position: it refuses a bare number.
+        // Its subcommand words are no tab either: a switch to `close` would close the tab the agent is on.
+        const tab = str(input.tab).trim() || null;
+        if (tab !== null && (!/^[A-Za-z0-9][\w-]*$/.test(tab) || /^(\d+|new|list|close)$/i.test(tab))) {
+          return { content: "Give the tab's id from `list`, like `t2`, not its position.", isError: true };
+        }
         let args: string[];
         if (action === "list") args = [];
         else if (action === "open") {
@@ -1601,10 +1627,9 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
           if (refused) return refused;
           args = ["new", ...(url ? [url] : [])];
         } else if (action === "switch") {
-          if (index === null)
-            return Promise.resolve({ content: "Say which tab (`index` from `list`).", isError: true });
-          args = [index];
-        } else args = ["close", ...(index !== null ? [index] : [])];
+          if (tab === null) return { content: "Say which tab (`tab`: its id from `list`).", isError: true };
+          args = [tab];
+        } else args = ["close", ...(tab !== null ? [tab] : [])];
         return run(ctx, { command: "tab", args, timeoutSeconds: COMMAND_SECONDS }, (d) =>
           action === "list"
             ? dataText(d)
@@ -1732,6 +1757,11 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
         properties: {
           direction: { type: "string", enum: ["up", "down", "left", "right"] },
           pixels: { type: "integer", minimum: 50, maximum: 10_000, description: "Default 800." },
+          target: {
+            ...targetProp,
+            description:
+              "A list or panel that scrolls inside the page (a chat list, a sidebar): its number (`e7`) or words. Without it the page scrolls.",
+          },
         },
         required: ["direction"],
         additionalProperties: false,
@@ -1740,6 +1770,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
         do: "scroll",
         direction: str(input.direction) as ScreenStep["direction"],
         pixels: int(input.pixels, 800, 50, 10_000),
+        ...(str(input.target).trim() ? { target: str(input.target) } : {}),
       }),
     ),
     tool(
@@ -1778,7 +1809,7 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
     ),
     step(
       "browser_type_secret",
-      `${BROWSER_TOOL_INFO.browser_type_secret.description} Give \`secret\`, the name you asked for with request_secret giving its \`site\` (it must have been delivered to this computer), or \`login\`, a Vault login's id from vault_list (type its username yourself with browser_fill). It is typed only into password or one-time-code fields, and only while the page is on that site. A code split in one box per character: give \`targets\`, every box in order, instead of \`target\`.`,
+      `${BROWSER_TOOL_INFO.browser_type_secret.description} Give \`secret\`, the name you asked for with request_secret giving its \`site\` (it must have been delivered to this computer), or \`login\`, a Vault login's id from vault_list (type its username yourself with browser_fill). A password is typed only into a password field; a code asked for with request_secret's \`code\` goes into the code's field (a plain text box too). Only while the page is on that site. A code split in one box per character: give \`targets\`, every box in order, instead of \`target\`.`,
       {
         type: "object",
         properties: {
@@ -1949,7 +1980,8 @@ export function createBrowserToolSource(deps: BrowserToolDeps): ToolSource & { r
         if (!r.ok) return { content: neutralizeUntrusted(r.text), isError: true };
         const url = urlOf(r.data);
         const saved = {
-          content: `Saved ${path} in your folder.${emulatedLine(linked.emulated())}`,
+          // A computer brain (Claude Code, Codex) sees pictures only when it opens them with its own Read.
+          content: `Saved ${path} in your folder.${ctx.bridge ? " Open it with your own Read tool to look at it." : ""}${emulatedLine(linked.emulated())}`,
           data: { ...(url ? { url } : {}), path },
         };
         if (input.share !== true) return { ...saved, content: `${saved.content} ${SHARE_HINT}` };

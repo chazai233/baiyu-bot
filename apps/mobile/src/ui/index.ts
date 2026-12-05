@@ -17,6 +17,7 @@ export { PlanTrack, type PlanTrackProps } from "@/sky/PlanTrack";
 export { Sky, type SkyProps, WorkspaceSky } from "@/sky/Sky";
 export { SpendBar, type SpendBarProps } from "@/sky/SpendBar";
 export { ACT_LINE } from "./ActLine";
+export { AppMark } from "./AppMark";
 export { Button, type ButtonProps, type ButtonVariant } from "./Button";
 export { Card, type CardProps } from "./Card";
 export { Chip, type ChipProps } from "./Chip";
@@ -40,6 +41,8 @@ export {
   EventPillText,
 } from "./EventPill";
 export { CLICK_IN, FADE_IN, FADE_OUT, RISE_IN } from "./entrances";
+export { FAB_MARGIN, FAB_ROOM, FAB_SIZE, Fab, type FabProps } from "./Fab";
+export { type Fact, FactStrip } from "./FactStrip";
 export { type FilterItem, Filters, type FiltersProps } from "./Filters";
 export {
   besideFold,
@@ -67,10 +70,11 @@ export {
   HeaderCapsule,
   type HeaderMenuItem,
   type SFSymbolName,
+  SheetClose,
   useHeaderActionOptions,
 } from "./headerActions";
 export { Icon, type IconName, type IconProps, type IconWeight } from "./Icon";
-export { ICON_BUTTON_SIZE, IconButton, type IconButtonProps, usePlateEdge } from "./IconButton";
+export { ICON_BUTTON_SIZE, IconButton, type IconButtonProps } from "./IconButton";
 export { IconTile } from "./IconTile";
 export { InfoHint, type InfoHintOptions } from "./InfoHint";
 export { ICON_NAMES } from "./icons.data";
@@ -105,13 +109,24 @@ export { PRESS_IN, PRESS_OUT, PressScale, type PressScaleProps, ROW_PRESS_DELAY 
 export { ProviderLogo, type ProviderLogoProps, ProviderQuad, ProviderStack } from "./ProviderLogo";
 export { PULL_TINT, PullOrbit } from "./PullOrbit";
 export { type BadgePresence, badgeCell } from "./presence-badge";
+export { RefreshControl } from "./RefreshControl";
 export { RoleMark } from "./RoleMark";
 export { Row, type RowProps } from "./Row";
 export { ROW_CARD_INSET, RowAction } from "./RowAction";
 export { CheckMark, Disclosure, MenuMark, ROW_MARK } from "./RowMarks";
 export { ROW_OUT_MS, RowPressable, type RowPressableProps } from "./RowPressable";
 export { type Corners, corners, insetCorners, RADIUS } from "./radius";
-export { CARD_PAD, GROUPED_ROW, SCREEN_X, SHEET_BAR, SHEET_GAP, SHEET_X, TOOL_H, TOUCH } from "./rhythm";
+export {
+  CARD_PAD,
+  GROUPED_ROW,
+  MESSAGE_CARD_X,
+  SCREEN_X,
+  SHEET_BAR,
+  SHEET_GAP,
+  SHEET_X,
+  TOOL_H,
+  TOUCH,
+} from "./rhythm";
 export { roleMarkFit, roleMarkIcon } from "./role-mark";
 export { SearchField, type SearchFieldProps } from "./SearchField";
 export { Section, type SectionProps } from "./Section";
@@ -121,6 +136,7 @@ export {
   Sheet,
   SheetContent,
   type SheetProps,
+  useRouteSheetHeader,
   useRouteSheetOptions,
   useRouteSheetScrollable,
   useSheetBody,
@@ -129,9 +145,11 @@ export {
 export { SheetBar, type SheetBarProps } from "./SheetBar";
 export { SheetScreen, type SheetScreenProps } from "./SheetScreen";
 export { SheetSurface } from "./SheetSurface";
-export { SkeletonList, SkeletonRow, usePulse } from "./Skeleton";
+export { SideScroll, type SideScrollProps } from "./SideScroll";
+export { Refreshing, SkeletonList, SkeletonOver, SkeletonRow, useFirstLoad, usePulse } from "./Skeleton";
 export { type SwipeAction, SwipeRow } from "./SwipeRow";
 export { searchCancelVisible, searchShowsResults } from "./searchMode";
+export { Tag } from "./Tag";
 export {
   fieldText,
   systemText,
@@ -162,4 +180,11 @@ export {
   weights,
 } from "./theme";
 export { BAR_TITLE_FROM, BAR_TITLE_TO, TITLE_GONE, titleSnap } from "./title-snap";
+export {
+  AfterTransition,
+  TRANSITION_MAX_MS,
+  useRevealCount,
+  useScreenRows,
+  useTransitionDone,
+} from "./transition";
 export { CHROME_MAX_SCALE, countStyle, type TypeStyle, typeScale } from "./type-scale";

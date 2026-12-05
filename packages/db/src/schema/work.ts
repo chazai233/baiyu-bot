@@ -128,6 +128,12 @@ export const issues = pgTable(
     audienceUserIds: text().array().notNull().default(sql`'{}'::text[]`),
     /** A sub-issue of this one (a step of a plan). */
     parentIssueId: uuid().references((): AnyPgColumn => issues.id, { onDelete: "set null" }),
+    /**
+     * "Depois de": this task waits on that one. When it is done, or its PR merges, this task's first agent starts on
+     * it, asked in the name of `afterBy` (the person who set the order, or the one an agent set it for).
+     */
+    afterIssueId: uuid().references((): AnyPgColumn => issues.id, { onDelete: "set null" }),
+    afterBy: text(),
     /** `[{ number, url, openedBy }]`. */
     pullRequests: jsonb().$type<Record<string, unknown>[]>().notNull().default([]),
     /** The GitHub issue or pull request this task is about: a link and nothing more, no sync. */
@@ -152,6 +158,7 @@ export const issues = pgTable(
     index().on(t.orgId, t.dueDate),
     index().on(t.orgId, t.projectId),
     index().on(t.parentIssueId),
+    index().on(t.afterIssueId),
     uniqueIndex().on(t.conversationChannelId),
     // Of the two columns nothing reads any more; dropped with them.
     index().on(t.orgId, t.assigneeType, t.assigneeId, t.updatedAt),
@@ -235,6 +242,8 @@ export const routines = pgTable(
     timezone: text(),
     description: text(),
     event: text(),
+    /** A GitHub pull request event's filters (`GitHubRoutineFilter`); null: the defaults. */
+    eventFilter: jsonb().$type<Record<string, unknown>>(),
     /** A structured schedule (`ScheduleRule`): wins over `cron`, which is kept when it can express it. */
     rule: jsonb().$type<Record<string, unknown>>(),
     active: boolean().notNull().default(true),
@@ -309,6 +318,8 @@ export const routineRuns = pgTable(
     index().on(t.routineId, t.createdAt),
     // A run's routine, joined per run by the task list.
     index().on(t.agentRunId),
+    // The open runs (few of all ever made), read by the reaper and the stall sweep every tick (`reapRoutineRuns`).
+    index("routine_runs_open_idx").on(t.status, t.createdAt).where(sql`${t.finishedAt} is null`),
   ],
 );
 
@@ -334,6 +345,11 @@ export const routineHooks = pgTable("routine_hooks", {
   source: jsonb(),
   /** The HTTP methods the address answers (GET passes its query string as the call's data). */
   methods: text().array().notNull().default(sql`'{POST}'::text[]`),
+  /**
+   * "Group calls by": a dot path into a call's data (`conversation.id`). Calls with the same value there run one
+   * after another, in order; different values run side by side. Null: one line for every call.
+   */
+  groupBy: text(),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 });

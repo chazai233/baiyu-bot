@@ -2,12 +2,14 @@ import { and, asc, eq, inArray, isNotNull, isNull, rowsOf, schema, sql } from "@
 import { appLocale } from "@agenteschat/i18n/locale";
 import type { PlanModel } from "@agenteschat/providers/plans";
 import { approvalCardThreads, approvalOriginOf, notifiedIds } from "./approvals";
-import { agentManagerIds } from "./audience";
+import { agentManagerIds, agentOwnerIds, OWNER_COLUMNS } from "./audience";
+import { recordAudit } from "./audit";
 import { accountablePerson, runAuthorityById } from "./authority";
 import { autonomyNoteFor, proposalCardOf } from "./brakes";
 import { readableChannelIds } from "./channels";
+import { codeSessionOfChannel } from "./code-sessions";
 import { confidentialThreadSql, isConfidential } from "./confidential";
-import { threadFollowChoices } from "./follows";
+import { followThread, threadFollowChoices } from "./follows";
 import { type Assignee, assigneesOfIssue } from "./issue-assignees";
 import { fileOfConversation } from "./live/conversation";
 import { type TaskEnd, taskEndLine } from "./machine-task-text";
@@ -28,6 +30,7 @@ import {
   unaskedGroup,
 } from "./notifications";
 import { maySql, type RolePermission } from "./permissions";
+import { replyThreadOf } from "./runs";
 import { secretLabelOf } from "./secrets";
 import { stretchCardOf } from "./stretch";
 import { adminChannelSql, fileConversationReaderSql, taskReadersAmong } from "./task-access";
@@ -118,9 +121,16 @@ async function isOrgMember(deps: Pick<NotificationDeps, "db">, orgId: string, us
   return Boolean(row);
 }
 
-async function agentOwner(deps: Pick<NotificationDeps, "db">, agentId: string) {
-  const [a] = await deps.db.select({ owner: agents.ownerUserId }).from(agents).where(eq(agents.id, agentId));
-  return a?.owner ?? null;
+/**
+ * Who answers for the agent now (`agentOwnerIds`): its owner, or everyone holding its owner role (ADR 0085, addendum
+ * of 2026-11-21). Empty with neither.
+ */
+async function agentOwners(deps: Pick<NotificationDeps, "db">, agentId: string): Promise<string[]> {
+  const [a] = await deps.db
+    .select({ orgId: agents.orgId, ...OWNER_COLUMNS })
+    .from(agents)
+    .where(eq(agents.id, agentId));
+  return a ? agentOwnerIds(deps.db, a.orgId, a) : [];
 }
 
 // ── Chat: mentions, thread replies, DMs ───────────────────────────────────────
@@ -187,13 +197,16 @@ export async function notifyMessage(deps: NotificationDeps, orgId: string, messa
   // A live file's conversation (ADR 0199): named by its file, and the apps open the file with it at this message.
   const file = channel.kind === "file" ? await fileOfConversation(db, orgId, message.channelId) : null;
   if (channel.kind === "file" && !file) return;
-  const label = channel.kind === "channel" ? channel.name : file?.title;
+  // A code session's conversation (ADR 0215): named by the session, and the apps open it on the Code page.
+  const codeSession = channel.kind === "code" ? await codeSessionOfChannel(db, orgId, message.channelId) : null;
+  const label = channel.kind === "channel" ? channel.name : (file?.title ?? codeSession?.title);
   const where: NotificationSource = {
     channelId: message.channelId,
     ...(message.threadId ? { threadId: message.threadId } : {}),
     messageId: message.id,
     ...(channel.kind === "dm" ? { dmId: message.channelId } : {}),
     ...(file ? { artifactId: file.id } : {}),
+    ...(codeSession ? { codeSessionId: codeSession.id } : {}),
   };
   const done = new Set<string>(authorUser ? [authorUser] : []);
 
@@ -209,26 +222,31 @@ export async function notifyMessage(deps: NotificationDeps, orgId: string, messa
   // hear it in any public channel of the workspace, joined or not, since they answer for their agent's work there.
   const card = message.authorType === "agent" ? stretchCardOf(meta) : null;
   const stoppedAt = card?.agentIds.at(-1);
-  const owner = !behind && !card?.forUserId && stoppedAt ? await agentOwner(deps, stoppedAt) : null;
-  // The autonomy brakes' proposal card, digest and loop stop (ADR 0131) are for the person they name.
-  const asker = unasked
-    ? null
-    : (behind ?? card?.forUserId ?? proposalCardOf(meta)?.forUserId ?? autonomyNoteFor(meta) ?? owner);
-  const ownerSees =
-    asker !== null &&
-    asker === owner &&
-    channel.kind === "channel" &&
-    channel.visibility === "public" &&
-    (await isOrgMember(deps, orgId, asker));
-  if (
-    asker &&
-    !message.mentionedUserIds.includes(asker) &&
-    // A work the person stopped themselves tells them nothing new.
-    (meta.workEnd as { byUserId?: unknown } | undefined)?.byUserId !== asker &&
-    (ownerSees || (await inChannel(deps, message.channelId, [asker])).length > 0)
-  ) {
-    // A long work's report (ADR 0121) is news of its own, never merged into the conversation's open reply.
-    const workEnd = (meta.workEnd as { id?: unknown } | undefined)?.id;
+  // Its owner, or everyone holding its owner role (ADR 0085, addendum of 2026-11-21).
+  const owners = !behind && !card?.forUserId && stoppedAt ? await agentOwners(deps, stoppedAt) : [];
+  // The autonomy brakes' proposal card, digest and loop stop (ADR 0131) are for the person they name. One that names
+  // nobody because a role answers for its agent is for whoever holds that role now.
+  const named = behind ?? card?.forUserId ?? proposalCardOf(meta)?.forUserId ?? autonomyNoteFor(meta);
+  const braked =
+    !named && owners.length === 0 && message.authorAgentId && (proposalCardOf(meta) || meta.autonomyNote)
+      ? await agentOwners(deps, message.authorAgentId)
+      : [];
+  const askers = unasked ? [] : named ? [named] : owners.length > 0 ? owners : braked;
+  // A long work's report (ADR 0121) is news of its own, never merged into the conversation's open reply.
+  const workEnd = (meta.workEnd as { id?: unknown } | undefined)?.id;
+  for (const asker of askers) {
+    const ownerSees =
+      owners.includes(asker) &&
+      channel.kind === "channel" &&
+      channel.visibility === "public" &&
+      (await isOrgMember(deps, orgId, asker));
+    if (
+      message.mentionedUserIds.includes(asker) ||
+      // A work the person stopped themselves tells them nothing new.
+      (meta.workEnd as { byUserId?: unknown } | undefined)?.byUserId === asker ||
+      !(ownerSees || (await inChannel(deps, message.channelId, [asker])).length > 0)
+    )
+      continue;
     await notify(deps, {
       orgId,
       userIds: [asker],
@@ -413,16 +431,18 @@ export async function notifyReaction(
 
 /** An agent asked (`ask_user`) and waits: the person it is for, else the person behind the run, else the agent's owner. */
 export async function notifyQuestion(deps: NotificationDeps, q: QuestionRow) {
-  const to =
-    q.requestedForUserId ?? (await requesterOfRun(deps, q.orgId, q.runId)) ?? (await agentOwner(deps, q.agentId));
-  if (!to) return;
+  const asked = q.requestedForUserId ?? (await requesterOfRun(deps, q.orgId, q.runId));
+  const to = asked ? [asked] : await agentOwners(deps, q.agentId);
+  if (to.length === 0) return;
+  // Asked in a thread: the people it waits on follow it, so it counts and shows on their Threads.
+  if (q.threadId) await followThread(deps.db, q.orgId, q.channelId, q.threadId, to);
   const [channel] = await deps.db
     .select({ kind: channels.kind, name: channels.name })
     .from(channels)
     .where(eq(channels.id, q.channelId));
   await notify(deps, {
     orgId: q.orgId,
-    userIds: [to],
+    userIds: to,
     kind: "agent_question",
     groupKey: `agent_question:${q.id}`,
     waiting: true,
@@ -536,8 +556,9 @@ export async function notifyApproval(deps: NotificationDeps, approval: ApprovalR
           .limit(1)
       : Promise.resolve([]),
   ]);
-  // Where its card is (the main timeline has no thread).
+  // Where its card is (the main timeline has no thread). Its deciders follow that thread, as a question's people do.
   const threadId = cardThreads.get(approval.id) ?? null;
+  if (threadId) await followThread(deps.db, approval.orgId, approval.channelId, threadId, deciders);
   await notify(deps, {
     orgId: approval.orgId,
     userIds: deciders,
@@ -612,6 +633,25 @@ export async function rerouteApprovals(deps: NotificationDeps, orgId: string, us
         eq(approvals.status, "pending"),
         sql`(${approvals.ownerUserId} = ${userId} or ${approvals.approvers} -> 'userIds' @> to_jsonb(${userId}::text))`,
       ),
+    );
+  for (const row of rows) {
+    await resolveApprovalNotifications(deps, row);
+    await notifyNewcomers(deps, row);
+  }
+}
+
+/**
+ * Who holds these roles changed (`setMemberRoles`), or one of them is gone (`deleteRole`): the approvals waiting whose
+ * agent such a role answered for when it asked (`approvals.owner_role_id`, ADR 0085, addendum of 2026-11-21) reach
+ * whoever is asked now, and leave whoever isn't any more. A deleted role matches nobody, so its admins are asked.
+ */
+export async function rerouteRoleApprovals(deps: NotificationDeps, orgId: string, roleIds: readonly string[]) {
+  if (roleIds.length === 0) return;
+  const rows = await deps.db
+    .select()
+    .from(approvals)
+    .where(
+      and(eq(approvals.orgId, orgId), eq(approvals.status, "pending"), inArray(approvals.ownerRoleId, [...roleIds])),
     );
   for (const row of rows) {
     await resolveApprovalNotifications(deps, row);
@@ -792,7 +832,7 @@ async function notifyTaskMessage(deps: NotificationDeps, message: typeof message
     .where(and(eq(issues.orgId, message.orgId), eq(issues.conversationChannelId, message.channelId)));
   const author =
     message.authorType === "person" ? message.authorUserId : message.authorAgentId ? message.authorAgentId : null;
-  if (!issue || !author) return;
+  if (!issue || !author || message.authorType === "app") return;
   // A message of a confidential thread (ADR 0190) is told with no word of it.
   const sealed = isConfidential(message.meta);
   const text = sealed ? "" : readableBody(message.body, message.meta);
@@ -857,7 +897,7 @@ async function routineAudience(deps: Pick<NotificationDeps, "db">, orgId: string
     .from(routines)
     .where(and(eq(routines.id, routineId), eq(routines.orgId, orgId)));
   if (!r) return null;
-  return { ...r, owner: await agentOwner(deps, r.agentId) };
+  return { ...r, owners: await agentOwners(deps, r.agentId) };
 }
 
 /**
@@ -873,7 +913,7 @@ export async function notifyRoutineFailed(
   if (!r) return;
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [r.creator ?? r.owner],
+    userIds: r.creator ? [r.creator] : r.owners,
     kind: "routine_failed",
     groupKey: `routine_failed:${input.routineId}:${input.streakKey}`,
     actor: agent(r.agentId),
@@ -901,10 +941,10 @@ export async function notifyAgentUnreached(
     messageId?: string;
   },
 ) {
-  const owner = await agentOwner(deps, input.agentId);
+  const owners = await agentOwners(deps, input.agentId);
   await notify(deps, {
     orgId: input.orgId,
-    userIds: owner ? [owner] : await agentManagerIds(deps.db, input.orgId, input.agentId),
+    userIds: owners.length > 0 ? owners : await agentManagerIds(deps.db, input.orgId, input.agentId),
     kind: "agent_unreached",
     groupKey: `agent_unreached:${input.routineId}:${input.agentId}`,
     actor: agent(input.agentId),
@@ -946,7 +986,7 @@ export async function notifyRoutinePaused(
   if (r?.type === "widget") return;
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [input.creatorUserId, await agentOwner(deps, input.agentId)],
+    userIds: [input.creatorUserId, ...(await agentOwners(deps, input.agentId))],
     kind: "routine_paused",
     groupKey: `routine_paused:${input.routineId}:${input.key}`,
     actor: agent(input.agentId),
@@ -968,7 +1008,7 @@ export async function notifyRoutineStalled(
   if (!r || r.draft) return;
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [r.creator, r.owner],
+    userIds: [r.creator, ...r.owners],
     kind: "routine_stalled",
     groupKey: `routine_stalled:${input.routineId}:${input.machineId}:${input.outageKey}`,
     actor: agent(r.agentId),
@@ -989,7 +1029,7 @@ export async function notifyRoutineWaitingPlan(
   if (!r || r.draft) return;
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [r.creator, r.owner],
+    userIds: [r.creator, ...r.owners],
     kind: "routine_waiting_plan",
     groupKey: `routine_waiting_plan:${input.routineId}:${input.outageKey}`,
     actor: agent(r.agentId),
@@ -1017,7 +1057,7 @@ export async function notifyPlanResetUnknown(
 ) {
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [await agentOwner(deps, input.agentId)],
+    userIds: await agentOwners(deps, input.agentId),
     kind: "plan_reset_unknown",
     groupKey: `plan_reset_unknown:${input.waitKey}`,
     actor: agent(input.agentId),
@@ -1043,7 +1083,7 @@ export async function notifyPlanModelDropped(
 ) {
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [await agentOwner(deps, input.agentId)],
+    userIds: await agentOwners(deps, input.agentId),
     kind: "plan_model_dropped",
     groupKey: planModelDroppedGroup(input.agentId, input.model.id),
     actor: agent(input.agentId),
@@ -1070,12 +1110,16 @@ export async function notifyCatchUpClosed(
     askers?: string[];
   },
 ) {
-  const owner = await agentOwner(deps, input.agentId);
-  if (!owner || input.askers?.includes(owner)) return;
-  if (!(await readableChannelIds(deps.db, input.orgId, owner, [input.channelId])).has(input.channelId)) return;
+  const owners: string[] = [];
+  for (const owner of await agentOwners(deps, input.agentId)) {
+    if (input.askers?.includes(owner)) continue;
+    if ((await readableChannelIds(deps.db, input.orgId, owner, [input.channelId])).has(input.channelId))
+      owners.push(owner);
+  }
+  if (owners.length === 0) return;
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [owner],
+    userIds: owners,
     kind: "catch_up_closed",
     groupKey: `catch_up_closed:${input.agentId}:${input.waitKey}`,
     actor: agent(input.agentId),
@@ -1173,38 +1217,47 @@ const runFailedGroup = (run: { agentId: string; channelId: string; threadRootId:
  */
 export async function notifyRunFailed(
   deps: NotificationDeps,
-  run: { orgId: string; agentId: string; channelId: string; threadRootId: string; triggerMessageId: string },
+  run: {
+    orgId: string;
+    agentId: string;
+    channelId: string;
+    threadRootId: string;
+    triggerMessageId: string;
+    replyInThread: boolean;
+  },
   userId: string | null,
   reason: string,
   cause?: { code?: string; plan?: string },
 ) {
-  const to = userId ?? (await agentOwner(deps, run.agentId));
-  if (!to) return;
+  const told = userId ? [userId] : await agentOwners(deps, run.agentId);
+  if (told.length === 0) return;
   const [channel] = await deps.db.select({ name: channels.name }).from(channels).where(eq(channels.id, run.channelId));
   const groupKey = runFailedGroup(run);
   const source = {
     channelId: run.channelId,
-    ...(run.threadRootId !== run.triggerMessageId ? { threadId: run.threadRootId } : {}),
+    ...(replyThreadOf(run) ? { threadId: run.threadRootId } : {}),
     messageId: run.triggerMessageId,
     agentId: run.agentId,
     ...(channel?.name ? { label: channel.name } : {}),
   };
   const said = { reason: cause?.code ?? reason.split(":")[0] ?? reason, ...(cause?.plan ? { plan: cause.plan } : {}) };
   // One at a time per person, so a burst of failures finds the row the first one made.
-  await deps.db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-failed:${run.orgId}:${to}`}))`);
-    const d = { ...deps, db: tx };
-    if (await joinRunFailure(d, run.orgId, to, { key: groupKey, ...source }, said)) return;
-    await notify(d, {
-      orgId: run.orgId,
-      userIds: [to],
-      kind: "run_failed",
-      groupKey,
-      actor: agent(run.agentId),
-      source,
-      latest: { ...said, failures: [{ key: groupKey, ...source }] },
+  for (const to of told) {
+    await deps.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`run-failed:${run.orgId}:${to}`}))`);
+      const d = { ...deps, db: tx };
+      if (await joinRunFailure(d, run.orgId, to, { key: groupKey, ...source }, said)) return;
+      await notify(d, {
+        orgId: run.orgId,
+        userIds: [to],
+        kind: "run_failed",
+        groupKey,
+        actor: agent(run.agentId),
+        source,
+        latest: { ...said, failures: [{ key: groupKey, ...source }] },
+      });
     });
-  });
+  }
 }
 
 /** The agent's run in that conversation ended well: its failure there is done (it leaves a shared row). */
@@ -1466,18 +1519,20 @@ export async function notifyComputerDiskFull(
 /**
  * A computer said it has no Google Chrome for its agents' browsers (ADR 0133: a runner that updated itself drives the
  * computer's own Chrome): who connected it hears it, since it is theirs to install, else who configures the workspace.
- * Once each time it goes missing (the caller compares with the last `hello`).
+ * Once each time it goes missing (the caller compares with the last `hello`), and once a day while an agent's browser
+ * fails on it for that (`daily`): a routine that needs the browser would otherwise fail unseen day after day.
  */
 export async function notifyComputerNoChrome(
   deps: NotificationDeps,
   machine: { id: string; orgId: string; name: string; pairedByUserId: string | null },
   at: Date,
+  daily = false,
 ) {
   await notify(deps, {
     orgId: machine.orgId,
     userIds: machine.pairedByUserId ? [machine.pairedByUserId] : await adminsOf(deps, machine.orgId, "configure"),
     kind: "computer_no_chrome",
-    groupKey: `computer_no_chrome:${machine.id}:${at.getTime()}`,
+    groupKey: `computer_no_chrome:${machine.id}:${daily ? at.toISOString().slice(0, 10) : at.getTime()}`,
     source: { machineId: machine.id, label: machine.name },
     latest: { title: machine.name },
   });
@@ -1490,11 +1545,12 @@ export async function notifyComputerNoChrome(
  */
 export async function notifyDesktopTaken(
   deps: NotificationDeps,
-  input: { orgId: string; agentId: string; agentName: string; ownerUserId: string; actorId: string; at: Date },
+  /** `ownerIds`: who answers for the agent (`agentOwnerIds`), its owner role's holders too. */
+  input: { orgId: string; agentId: string; agentName: string; ownerIds: string[]; actorId: string; at: Date },
 ) {
   await notify(deps, {
     orgId: input.orgId,
-    userIds: [input.ownerUserId],
+    userIds: input.ownerIds,
     kind: "desktop_taken",
     groupKey: `desktop_taken:${input.agentId}:${input.at.toISOString().slice(0, 10)}`,
     actor: { type: "user", id: input.actorId },
@@ -1658,7 +1714,10 @@ export async function notifyAgentHold(
 ) {
   await notify(deps, {
     orgId: hold.orgId,
-    userIds: [await agentOwner(deps, hold.agentId), ...(await agentManagerIds(deps.db, hold.orgId, hold.agentId))],
+    userIds: [
+      ...(await agentOwners(deps, hold.agentId)),
+      ...(await agentManagerIds(deps.db, hold.orgId, hold.agentId)),
+    ],
     kind: "org_standing",
     groupKey: `${agentHoldGroup(hold.agentId)}${hold.at.getTime()}:${hold.kind}`,
     source: { agentId: hold.agentId, label: hold.name },
@@ -1682,7 +1741,7 @@ export async function browserHandoffRecipient(
   runId: string | null,
   agentId: string,
 ) {
-  const asked = [await requesterOfRun(deps, orgId, runId), await agentOwner(deps, agentId)];
+  const asked = [await requesterOfRun(deps, orgId, runId), ...(await agentOwners(deps, agentId))];
   const may = await mayOf(deps, orgId, asked, "own_browsers");
   return asked.find((id) => id && may.includes(id)) ?? null;
 }
@@ -1726,7 +1785,8 @@ export async function notifyBrowserHandoff(
   // give them the agents' browsers.
   const userIds = [
     ...new Set(
-      to ?? (await mayOf(deps, h.orgId, [h.requestedForUserId, await agentOwner(deps, h.agentId)], "own_browsers")),
+      to ??
+        (await mayOf(deps, h.orgId, [h.requestedForUserId, ...(await agentOwners(deps, h.agentId))], "own_browsers")),
     ),
   ];
   if (userIds.length === 0) return;
@@ -1785,5 +1845,82 @@ export async function notifyAppCreated(
     groupKey: `app_created:${input.grantId}`,
     source: input.kind === "agent" ? { agentId: input.id } : input.kind === "routine" ? { routineId: input.id } : {},
     latest: { title: input.app, created: { [input.kind]: 1 } },
+  });
+}
+
+/**
+ * A sign-in one of the person's signed-in devices handed to another ("Open on another device": the phone's QR code,
+ * the link or the typed code, `auth.ts`): an audit entry and an inbox row in the workspace the giving device had open
+ * (else their first), never the token or code, so a sign-in they didn't make shows. Only that workspace: the entry
+ * carries the new device's IP, which the person's other workspaces have no business seeing. Nothing for an account in
+ * no workspace.
+ */
+export async function recordNewSignIn(
+  deps: NotificationDeps,
+  input: {
+    userId: string;
+    /** The new session: one inbox row each. */
+    sessionId: string;
+    /** The workspace the device that made it had open. */
+    orgId: string | null;
+    via: "link" | "code";
+    browser: string | null;
+    os: string | null;
+    ip: string | null;
+  },
+) {
+  const memberships = await deps.db
+    .select({ orgId: schema.organizationMembers.orgId })
+    .from(schema.organizationMembers)
+    .where(eq(schema.organizationMembers.userId, input.userId))
+    .orderBy(asc(schema.organizationMembers.createdAt));
+  if (memberships.length === 0) return;
+  const orgId = memberships.some((m) => m.orgId === input.orgId) ? input.orgId : memberships[0]?.orgId;
+  if (!orgId) return;
+  await recordAudit(deps.db, {
+    orgId,
+    actor: { type: "person", id: input.userId },
+    action: "auth.signed_in_other_device",
+    target: { type: "user", id: input.userId },
+    details: { via: input.via, browser: input.browser, os: input.os, ip: input.ip, sessionId: input.sessionId },
+  });
+  await notify(deps, {
+    orgId,
+    userIds: [input.userId],
+    kind: "new_sign_in",
+    groupKey: `new_sign_in:${input.sessionId}`,
+    source: {},
+    latest: {
+      reason: input.via,
+      browser: input.browser ?? undefined,
+      os: input.os ?? undefined,
+      ip: input.ip ?? undefined,
+    },
+  });
+}
+
+/**
+ * A GitHub account linked to the person (`linkGitHubAccount`) on a server that sends no email: the `new_sign_in` row
+ * (`latest.reason` `github`, the login in `latest.title`) in their first workspace, where Sua conta unlinks it.
+ * Nothing for an account in no workspace.
+ */
+export async function recordGitHubLinked(
+  deps: NotificationDeps,
+  input: { userId: string; accountId: string; login: string },
+) {
+  const [first] = await deps.db
+    .select({ orgId: schema.organizationMembers.orgId })
+    .from(schema.organizationMembers)
+    .where(eq(schema.organizationMembers.userId, input.userId))
+    .orderBy(asc(schema.organizationMembers.createdAt))
+    .limit(1);
+  if (!first) return;
+  await notify(deps, {
+    orgId: first.orgId,
+    userIds: [input.userId],
+    kind: "new_sign_in",
+    groupKey: `github_linked:${input.accountId}:${Date.now()}`,
+    source: {},
+    latest: { reason: "github", title: input.login },
   });
 }

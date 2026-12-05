@@ -29,9 +29,16 @@ async function goDrive(path = "") {
   return { ...r, api };
 }
 
-/** A folder made through "Nova pasta". */
+/** A folder made through "New" › "New folder". */
 async function newFolder(name: string) {
-  await click(screen().getByRole("button", { name: "Nova pasta" }));
+  const trigger = screen().getByRole("button", { name: "Novo" });
+  trigger.focus();
+  await act(async () => {
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.keyUp(trigger, { key: "Enter" });
+  });
+  await settle(2);
+  await click(within(screen().getByRole("menu")).getByRole("menuitem", { name: "Nova pasta" }));
   const dialog = screen().getByRole("dialog");
   await type(within(dialog).getByRole("textbox", { name: "Nome" }), name);
   await click(within(dialog).getByRole("button", { name: "Criar" }));
@@ -144,7 +151,7 @@ describe("Drive right click", () => {
     await settle(2);
 
     await rightClick(screen().getByRole("button", { name: "Relatórios" }));
-    expect(items()).toEqual(["Abrir", "Renomear", "Mover para…", "Excluir pasta"]);
+    expect(items()).toEqual(["Abrir", "Renomear", "Mover para", "Excluir pasta"]);
     // Escape closes it.
     await act(async () => fireEvent.keyDown(menu(), { key: "Escape" }));
     await settle(2);
@@ -152,7 +159,7 @@ describe("Drive right click", () => {
 
     const first = names()[0] ?? "";
     await rightClick(screen().getByRole("button", { name: first }));
-    for (const item of ["Abrir", "Baixar", "Renomear", "Mover para…", "Mover para a lixeira"]) {
+    for (const item of ["Abrir", "Baixar", "Renomear", "Mover para", "Mover para a lixeira"]) {
       expect(items()).toContain(item);
     }
   });
@@ -164,12 +171,12 @@ describe("Drive right click", () => {
     name.focus();
     await act(async () => fireEvent.keyDown(name, { key: "F10", shiftKey: true }));
     await settle(2);
-    expect(items()).toEqual(["Abrir", "Renomear", "Mover para…", "Excluir pasta"]);
+    expect(items()).toEqual(["Abrir", "Renomear", "Mover para", "Excluir pasta"]);
     await act(async () => fireEvent.keyDown(menu(), { key: "Escape" }));
     await settle(2);
     await act(async () => fireEvent.keyDown(name, { key: "ContextMenu" }));
     await settle(2);
-    expect(items()).toContain("Mover para…");
+    expect(items()).toContain("Mover para");
   });
 
   test("on a selection of several, the menu is for all of them: move them, delete them", async () => {
@@ -180,7 +187,7 @@ describe("Drive right click", () => {
     await click(screen().getByRole("checkbox", { name: `Selecionar ${first}` }));
     await rightClick(screen().getByRole("button", { name: first }));
     expect(within(menu()).getByText("2 selecionados")).toBeTruthy();
-    expect(items()).toEqual(["Mover para…", "Excluir"]);
+    expect(items()).toEqual(["Mover para", "Excluir"]);
     await act(async () => fireEvent.click(within(menu()).getByRole("menuitem", { name: "Excluir" })));
     await settle(2);
     const confirm = screen().getByRole("dialog", { name: "Excluir 2 itens?" });

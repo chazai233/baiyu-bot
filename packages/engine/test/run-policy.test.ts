@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { ASK_AGAIN } from "@agenteschat/adapters";
 import { eq, schema } from "@agenteschat/db";
 import {
   addChannelMember,
@@ -6,6 +7,7 @@ import {
   bridgeToolsFor,
   createChannel,
   createMissionRunToolSource,
+  createProductHelpToolSource,
   createToolGateway,
   createWebToolSource,
   grantScopes,
@@ -87,6 +89,8 @@ describe("run policy table", () => {
     // Rewriting a skill is a change, whatever its scope is called.
     expect(toolKind(builtIn("update_skill", "skills:read"))).toEqual({ kind: "internal", area: "skills" });
     expect(toolKind(builtIn("load_skill", "skills:read")).kind).toBe("read");
+    // The help pages need no scope and only read: a routine may look something up too.
+    expect(toolKind(builtIn("product_help")).kind).toBe("read");
     // The computer's own background task is code work; the mission's (no scope) is the mission's.
     expect(toolKind(builtIn("start_task", "sandbox:run"))).toEqual({ kind: "internal", area: "code" });
     expect(toolKind(builtIn("start_task")).kind).toBe("mission");
@@ -202,6 +206,40 @@ describe("run policy table", () => {
         expect(toolPolicy(who, builtIn("start_task"))).toEqual({ action: "refuse", reason: REFUSALS.fedMission });
       }
     }
+  });
+
+  test("a run an app's message started reads only the web unasked: the workspace's data asks a person (ADR 0252)", () => {
+    const fromApp: RunAuthority = { kind: "unattended", personId: null, reason: "app", appId: "app_1" };
+    const askFirst = [
+      builtIn("search_context", "memory:read"),
+      builtIn("list_issues", "issues:read"),
+      builtIn("read_file"),
+      builtIn("get_context"),
+      app("github_list_issues", "github:issues.read"),
+      builtIn("browser_open", "browser:use"),
+      builtIn("create_issue", "issues:write"),
+      builtIn("tell_agent"),
+      builtIn("ask_agent"),
+    ];
+    for (const tool of askFirst) {
+      expect(decide(fromApp, tool)).toBe("approve");
+      // What a routine read woke the same run: these stay its own.
+      expect(decide(reportWoke, tool)).not.toBe("refuse");
+    }
+    expect(decide(reportWoke, builtIn("search_context", "memory:read"))).toBe("allow");
+    for (const tool of [
+      builtIn("web_search"),
+      builtIn("web_fetch"),
+      builtIn("product_help"),
+      builtIn("react"),
+      builtIn("ask_user"),
+    ])
+      expect(decide(fromApp, tool)).toBe("allow");
+    expect(decide(fromApp, app("github_create_issue", "github:issues.write"))).toBe("approve");
+    expect(toolPolicy(fromApp, builtIn("create_routine", "schedule:write"))).toEqual({
+      action: "refuse",
+      reason: REFUSALS.fedElsewhere,
+    });
   });
 
   test("the computer's own permission prompt is listed for every run; a mission's tools never for a routine", () => {
@@ -387,6 +425,46 @@ const call = (ctx: ToolContext, name: string, input: Record<string, unknown>) =>
 const requiresWhy = (t: ToolDefinition | undefined) =>
   Array.isArray(t?.inputSchema.required) && ((t?.inputSchema.required ?? []) as string[]).includes("why");
 
+type Ran = { input: Record<string, unknown>; approved: boolean };
+/** A computer tool like run_code: the computer holds a push to main for a person and runs anything else. */
+function heldComputer() {
+  const ran: Ran[] = [];
+  const computer: ToolSource = {
+    name: "computer",
+    tools: async () => [
+      {
+        name: "run_code",
+        description: "Run code on the computer.",
+        inputSchema: {
+          type: "object",
+          properties: { code: { type: "string" }, why: { type: "string" } },
+          required: ["code"],
+          additionalProperties: false,
+        },
+        scope: "sandbox:run",
+        whyAsks: true,
+        describe: (input) => ({ title: "Run bash code", detail: String(input.code) }),
+        execute: async (input, c) => {
+          ran.push({ input, approved: c.approved === true });
+          if (String(input.code).includes("git push") && !c.approved) {
+            const content = `Not run: This push goes to the default branch main: a person approves it first. ${ASK_AGAIN}`;
+            return { content, isError: true, data: { code: "command.approval_needed" } };
+          }
+          return { content: "ran" };
+        },
+      },
+    ],
+  };
+  const gateway = createToolGateway({ sources: [computer] });
+  const run = (ctx: ToolContext, code: string, why?: string) =>
+    gateway.invoke(ctx, {
+      toolUseId: `tu_${crypto.randomUUID()}`,
+      name: "run_code",
+      input: { code, ...(why ? { why } : {}) },
+    });
+  return { ran, gateway, run };
+}
+
 describe("the gateway applies the run policy", () => {
   test("a connector cannot shadow a built-in with the same name", async () => {
     await gatewaySetup();
@@ -551,39 +629,14 @@ describe("the gateway applies the run policy", () => {
   test("a command the computer held asks in the chat the same way for a routine: with why, where it reports, with its origin", async () => {
     await gatewaySetup();
     await grantScopes(f.db, f.org.id, f.agent.id, [{ connectionId: null, scope: "sandbox:run" }]);
-    const ran: { input: Record<string, unknown>; approved: boolean }[] = [];
-    // A computer tool like run_code: a call that says why asks a person first.
-    const computer: ToolSource = {
-      name: "computer",
-      tools: async () => [
-        {
-          name: "run_code",
-          description: "Run code on the computer.",
-          inputSchema: {
-            type: "object",
-            properties: { code: { type: "string" }, why: { type: "string" } },
-            required: ["code"],
-            additionalProperties: false,
-          },
-          scope: "sandbox:run",
-          whyAsks: true,
-          describe: (input) => ({ title: "Run bash code", detail: String(input.code) }),
-          execute: async (input, c) => {
-            ran.push({ input, approved: c.approved === true });
-            return { content: "ran" };
-          },
-        },
-      ],
-    };
-    const gateway = createToolGateway({ sources: [computer] });
-    const push = (ctx: ToolContext, why?: string) =>
-      gateway.invoke(ctx, {
-        toolUseId: `tu_${crypto.randomUUID()}`,
-        name: "run_code",
-        input: { code: "git push origin main", ...(why ? { why } : {}) },
-      });
+    const { ran, gateway, run } = heldComputer();
+    const push = (ctx: ToolContext, why?: string) => run(ctx, "git push origin main", why);
     const { ctx, brief } = await runAs("act");
-    expect(await push(ctx)).toMatchObject({ type: "result", output: { content: "ran" } });
+    const unexplained = await push(ctx);
+    if (unexplained.type !== "approval") throw new Error(`expected an approval, got ${JSON.stringify(unexplained)}`);
+    expect(unexplained.approval.why).toBe(
+      "This push goes to the default branch main, so the computer waits for a person's approval before running it.",
+    );
     const result = await push(ctx, WHY);
     if (result.type !== "approval") throw new Error(`expected an approval, got ${JSON.stringify(result)}`);
     expect(result.approval).toMatchObject({
@@ -592,12 +645,43 @@ describe("the gateway applies the run policy", () => {
       channelId: f.general.id,
       origin: { kind: "routine", routineId: brief?.routineId, routineName: "Pedidos do dia" },
     });
-    expect(ran).toEqual([{ input: { code: "git push origin main" }, approved: false }]);
+    expect(ran).toEqual([
+      { input: { code: "git push origin main" }, approved: false },
+      { input: { code: "git push origin main", why: WHY }, approved: false },
+    ]);
     await gateway.executeApproved(ctx, { ...result.approval, status: "approved" });
     expect(ran.at(-1)).toEqual({ input: { code: "git push origin main", why: WHY }, approved: true });
     // A routine stored as only reading runs commands too (ADR 0109).
     const read = await runAs("read");
-    expect(await push(read.ctx)).toMatchObject({ type: "result", output: { content: "ran" } });
+    expect(await run(read.ctx, "ls -l")).toMatchObject({ type: "result", output: { content: "ran" } });
+  });
+
+  test("at the default level the command decides, never the why: the same command gets the same answer with and without it", async () => {
+    await gatewaySetup();
+    await grantScopes(f.db, f.org.id, f.agent.id, [{ connectionId: null, scope: "sandbox:run" }]);
+    const { run } = heldComputer();
+    const commands = [
+      "sha256sum /tmp/report.csv",
+      "ls -l",
+      "mkdir -p /tmp/work && echo ok > /tmp/work/note.txt",
+      "curl -s https://example.com",
+      "python3 /tmp/work/sum.py",
+      "git push origin main",
+    ];
+    for (const kind of ["person", "unattended", "act"] as const) {
+      const { ctx } = await runAs(kind);
+      for (const code of commands) {
+        const without = await run(ctx, code);
+        const withWhy = await run(ctx, code, WHY);
+        expect({ kind, code, decided: withWhy.type }).toEqual({ kind, code, decided: without.type });
+        expect({ kind, code, decided: without.type }).toEqual({
+          kind,
+          code,
+          decided: code.startsWith("git push") ? "approval" : "result",
+        });
+        if (withWhy.type === "approval") expect(withWhy.approval.why).toBe(WHY);
+      }
+    }
   });
 
   test("unattended: it lists what a person's run lists and works as the agent itself", async () => {
@@ -710,18 +794,21 @@ describe("the gateway applies the run policy", () => {
     expect(bridged.map((t) => t.name)).toContain("permission_prompt");
   });
 
-  test("a computer brain (Codex, Claude Code) gets the web through the bridge, beside the browser", async () => {
+  test("a computer brain (Codex, Claude Code) gets the web and the help pages through the bridge, beside the browser", async () => {
     await gatewaySetup();
     const { run } = await runAs("person");
     const gateway = createToolGateway({
-      sources: [createWebToolSource({ fetch: async () => new Response(""), resolveHost: async () => [] })],
+      sources: [
+        createWebToolSource({ fetch: async () => new Response(""), resolveHost: async () => [] }),
+        createProductHelpToolSource("cloud"),
+      ],
     });
     const bridged = await bridgeToolsFor(
       { db: f.db, pubsub: f.pubsub, tools: gateway },
       { orgId: f.org.id, agentId: f.agent.id, runId: run.id, machineId: crypto.randomUUID() },
     );
     // `image_search` is the web's too (ADR 0196 §8): pictures found for a live file.
-    expect(bridged.map((t) => t.name).sort()).toEqual(["image_search", "web_fetch", "web_search"]);
+    expect(bridged.map((t) => t.name).sort()).toEqual(["image_search", "product_help", "web_fetch", "web_search"]);
   });
 
   test("the bridge lists exactly what the model loop does, why included", async () => {

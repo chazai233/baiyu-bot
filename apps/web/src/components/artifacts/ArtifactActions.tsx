@@ -35,6 +35,8 @@ export function useDeleteArtifact(onDeleted?: (ids: string[]) => void) {
   const [busy, setBusy] = useState(false);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: keys.artifacts(org.id) });
+    // A task lists only its files outside the trash: one moved there (or back) leaves (or returns to) its "Anexos".
+    void qc.invalidateQueries({ queryKey: keys.issues(org.id) });
   };
   const restore = async (ids: string | string[]) => {
     const list = typeof ids === "string" ? [ids] : ids;
@@ -268,7 +270,7 @@ export interface ArtifactMenuOptions {
   onDelete: () => void;
   /** "Baixar" the original (Drive's right click; the details and the viewer have their own button). */
   download?: boolean;
-  /** The Drive's own: "Renomear" and "Mover para…" (who adds to the Drive). */
+  /** The Drive's own: "Renomear" and "Mover para" (who adds to the Drive). */
   onRename?: () => void;
   onMove?: () => void;
 }

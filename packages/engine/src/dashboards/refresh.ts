@@ -1,6 +1,7 @@
 import { and, type Database, eq, inArray, isNull, schema, sql } from "@agenteschat/db";
 import {
   isWidgetSchedule,
+  noteLimitFor,
   validateWidgetSpec,
   WIDGET_SCHEDULE_CRON,
   type WidgetSchedule,
@@ -141,6 +142,7 @@ async function zoneOf(db: Database, orgId: string, userId: string | null): Promi
 async function defaultCreator(db: Database, widget: WidgetRow, board: DashboardRow): Promise<string | null> {
   const person = widget.createdByUserId ?? board.ownerUserId ?? widget.alertUserId;
   if (person) return person;
+  // A routine runs for one person: a role answering for the agent names nobody (ADR 0085, addendum of 2026-11-21).
   const [a] = await db.select({ owner: agents.ownerUserId }).from(agents).where(eq(agents.id, widget.agentId));
   return a?.owner ?? null;
 }
@@ -611,7 +613,8 @@ export async function applyWidgetUpdate(
     return widgetView(db, await widgetRow(db, widget.id));
   }
 
-  const check = validateWidgetSpec(update.spec);
+  // A note is one line of the card's foot: shorter on a 1-column card (`noteLimitFor`).
+  const check = validateWidgetSpec(update.spec, { noteMax: noteLimitFor(widget.w) });
   if (!check.ok) return refuseData(db, rr.id, check.error);
   const spec = check.spec;
   const firstBuild = widget.spec === null || widget.kind === null;

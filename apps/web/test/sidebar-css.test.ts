@@ -108,6 +108,30 @@ test("the right hand stays in sight in a closed Agentes, a plain row like any ag
   expect(declarations(css, '.sidebar__item[data-right-hand]:not([data-status="active"]):hover')).toEqual([]);
 });
 
+test("a conversation's time shows only on the row under the pointer or the focus, in its own room; buttons never cover it", () => {
+  // Hidden, not gone: its room stays, so the name's line doesn't move when it shows. Touch screens keep it (the rule is
+  // in `@media (hover: hover)`).
+  expect(value(".sidebar__time", "visibility")).toBe("hidden");
+  expect(value(".sidebar__time", "display")).toBeUndefined();
+  const shown =
+    ":is(.sidebar__item:is(:hover, :focus-visible), .sidebar__row:is(:hover, :focus-within)) .sidebar__time";
+  expect(value(shown, "visibility")).toBe("visible");
+  // An agent's settings button on hover hides the count only, and on a two-line row sits on the last message's line,
+  // which makes room for it.
+  const hovered =
+    '.sidebar:not([data-rail="true"]) .sidebar__row[data-acts]:is(:hover, :focus-within, :has([data-state="open"]))';
+  expect(declarations(css, `${hovered} > .sidebar__item :is(.sidebar__unread, .sidebar__time)`)).toEqual([]);
+  expect(value(`${hovered} > .sidebar__item .sidebar__unread`, "visibility")).toBe("hidden");
+  expect(
+    value('.sidebar:not([data-rail="true"]) .sidebar__row:has(> .sidebar__item--lines) > .sidebar__row-acts', "top"),
+  ).toBe("calc(100% - 16px)");
+  expect(value(`${hovered} > .sidebar__item--lines .sidebar__lines-sub`, "padding-right")).toBe(
+    "calc(var(--acts-room, 32px) - 8px)",
+  );
+  // The detailed list's face spans its two lines, the name's capitals to the last message's descenders.
+  expect(value('.sidebar[data-list="detailed"]', "--sidebar-agent-face")).toBe("34px");
+});
+
 test("a row's hidden hover buttons don't catch the pointer, so a drag over a row's end lands before or after it", () => {
   const shown = '.sidebar__row[data-acts]:is(:hover, :focus-within, :has([data-state="open"])) > .sidebar__row-acts';
   expect([value(".sidebar__row-acts", "pointer-events"), value(shown, "pointer-events")]).toEqual(["none", "auto"]);
@@ -142,12 +166,14 @@ test("a channel: gray when read, full ink and bold with the edge pill when unrea
     value(`${unread} .sidebar__item-label`, "font-weight"),
   ]).toEqual(["var(--ink)", "650"]);
   const pill = `${unread}::before`;
-  expect([value(pill, "left"), value(pill, "width"), value(pill, "height"), value(pill, "background")]).toEqual([
-    "-12px",
-    "4px",
-    "8px",
-    "var(--ink)",
-  ]);
+  // A whole pill 4 in from the sidebar's edge (the rows sit 12 in), never cut by the window or a drawer's frame.
+  expect([
+    value(pill, "left"),
+    value(pill, "width"),
+    value(pill, "height"),
+    value(pill, "border-radius"),
+    value(pill, "background"),
+  ]).toEqual(["-8px", "4px", "8px", "2px", "var(--ink)"]);
   expect([value(".sidebar__unread", "background"), value(".sidebar__unread", "color")]).toEqual([
     "var(--danger)",
     "var(--raised)",
@@ -212,19 +238,29 @@ test("Personalizar: a tool's line has four columns, its arrows one group 8 apart
 });
 
 test("New agent's empty face is the agents' own: their size token in each mode and on the rail, their radius and gap (ADR 0164)", async () => {
-  // The tokens: a team's agents have a message's face, a personal workspace's plain list 40, the rail 28.
+  // The tokens: an agent has a message's face, in a team's workspace and a personal one alike (ADR 0159); the rail 28.
   expect(value(".sidebar", "--sidebar-agent-face")).toBe("var(--name-face)");
-  expect(value(".sidebar[data-personal]", "--sidebar-agent-face")).toBe("40px");
-  // The agents' faces read the token: a team's rows and a personal workspace's plain list.
+  expect(declarations(css, ".sidebar[data-personal]")).toEqual([]);
+  // The agents' faces read the token, the personal workspace's plain list too (no size of its own).
   const agentFace =
     '.sidebar:not([data-rail="true"]) :is([data-agent-row] > .sidebar__item, .sidebar__item[data-right-hand]) > .ac-avatar--sm';
-  const plainFace =
-    '.sidebar:not([data-rail="true"]) .sidebar__agents-plain :is([data-agent-row] > .sidebar__item, .sidebar__item[data-right-hand]) > .ac-avatar--sm';
-  for (const face of [agentFace, plainFace])
-    expect([value(face, "width"), value(face, "height")]).toEqual([
-      "var(--sidebar-agent-face)",
-      "var(--sidebar-agent-face)",
-    ]);
+  expect([value(agentFace, "width"), value(agentFace, "height")]).toEqual([
+    "var(--sidebar-agent-face)",
+    "var(--sidebar-agent-face)",
+  ]);
+  expect(
+    declarations(
+      css,
+      '.sidebar:not([data-rail="true"]) .sidebar__agents-plain :is([data-agent-row] > .sidebar__item, .sidebar__item[data-right-hand]) > .ac-avatar--sm',
+    ),
+  ).toEqual([]);
+  // A personal workspace's group conversation (ADR 0159): its face the agents' size (the rail's on the rail), its name
+  // as far from it as an agent's.
+  expect(value(".sidebar__group-row", "--group-face")).toBe("var(--sidebar-agent-face)");
+  expect(value('.sidebar[data-rail="true"] .sidebar__group-row', "--group-face")).toBe("var(--sidebar-rail-face)");
+  expect(value('.sidebar:not([data-rail="true"]) .sidebar__item.sidebar__group-row', "gap")).toBe(
+    "var(--sidebar-agent-gap)",
+  );
   // New agent's tile reads the same tokens, never a number of its own.
   const tile = ".sidebar__new-agent-face";
   const fullTile = '.sidebar:not([data-rail="true"]) .sidebar__new-agent-face';
@@ -247,4 +283,27 @@ test("New agent's empty face is the agents' own: their size token in each mode a
       "gap",
     ),
   ).toBe("var(--sidebar-agent-gap)");
+});
+
+test("a sector's header sits on the channels' column: its mark where a channel's # is, its name with theirs", () => {
+  const toggle = '.sidebar:not([data-rail="true"]) .sidebar__section--group .sidebar__section-toggle';
+  // No start of its own: the header's 8, as a row's icon starts (its # is 14 in the 16 icon place, 1 each side).
+  expect(value(toggle, "padding-left")).toBeUndefined();
+  expect(value(".sidebar__section-toggle", "padding")).toBe("0 8px");
+  // Its 16px mark, then 8 to its name, as a channel's 16px icon place and the row's gap put its name.
+  expect(value(`${toggle} > .ac-rolemark`, "margin-right")).toBe("8px");
+});
+
+test("a role too long for its whole line, wrapped out of sight under the name, stays inside the line's width", () => {
+  const tag = ".sidebar__who > .sidebar__kind";
+  expect([
+    value(".sidebar__who", "flex-wrap"),
+    value(".sidebar__who", "height"),
+    value(".sidebar__who", "overflow"),
+  ]).toEqual(["wrap", "20px", "hidden"]);
+  expect([value(tag, "max-width"), value(tag, "overflow"), value(tag, "text-overflow")]).toEqual([
+    "100%",
+    "hidden",
+    "ellipsis",
+  ]);
 });

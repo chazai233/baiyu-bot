@@ -27,6 +27,12 @@ const SAVING_AFTER_MS = 400;
 /** Kinds whose page carries its own title and meta row, Wiki style (a document, ADR 0200): only the top row here. */
 const TITLED_ON_THE_PAGE: ReadonlySet<string> = new Set(["document"]);
 
+/** The ways out of a file in the panel beside a conversation: open it on its own page (↗), or close it (×). */
+export interface LivePanelControls {
+  onClose: () => void;
+  onExpand: () => void;
+}
+
 /**
  * The live file's header (ADR 0196 §9, ADR 0199), the Wiki's top over a task's title: where the file lives
  * ("Drive / #eng") on the left and, on the right, how it's saved, who is here, Compartilhar, Apresentar (slides), the
@@ -51,6 +57,8 @@ export function LiveHeader({
   onSave,
   onShortcuts,
   onDelete,
+  onRequestEdit,
+  panel,
 }: {
   artifact: Artifact | null;
   kind: LiveKind | null;
@@ -69,6 +77,10 @@ export function LiveHeader({
   onSave: () => void;
   onShortcuts: () => void;
   onDelete: () => void;
+  /** Only viewing it (ADR 0202): Pedir para editar, beside Só leitura. */
+  onRequestEdit?: () => void;
+  /** In the panel beside a conversation: ↗ and × after ⋯. */
+  panel?: LivePanelControls;
 }) {
   const { t, i18n } = useTranslation();
   const { org } = useOrg();
@@ -143,6 +155,11 @@ export function LiveHeader({
             <span className={cx("lf-top__status", status.tone === "warn" && "is-offline")} role="status">
               {status.text}
             </span>
+          )}
+          {readOnly && !previewing && !org.deletion && onRequestEdit && (
+            <Button size="sm" variant="ghost" icon="edit" onClick={onRequestEdit}>
+              {t("live.shell.requestEdit")}
+            </Button>
           )}
           {artifact && (
             <>
@@ -231,6 +248,28 @@ export function LiveHeader({
               </Menu>
             </>
           )}
+          {panel && (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                iconOnly
+                icon="external"
+                aria-label={t("contextMenu.openPage")}
+                title={t("contextMenu.openPage")}
+                onClick={panel.onExpand}
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                iconOnly
+                icon="close"
+                aria-label={t("common.close")}
+                title={t("common.close")}
+                onClick={panel.onClose}
+              />
+            </>
+          )}
         </div>
       </div>
       {titled && (
@@ -273,7 +312,12 @@ function LiveCrumbs({ artifact }: { artifact: Artifact | null }) {
     else if (aud.kind === "channel") folder = `#${aud.name}`;
     else if (aud.kind === "dm")
       folder = aud.between
-        ? t("drive.dmBetween", { names: joinNames(aud.between.map(dir.authorName), t) })
+        ? t("drive.dmBetween", {
+            names: joinNames(
+              aud.between.map((a) => dir.authorName(a)),
+              t,
+            ),
+          })
         : aud.with
           ? t("drive.dmWith", { name: dir.authorName(aud.with) })
           : t("drive.dm");

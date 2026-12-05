@@ -5,7 +5,7 @@ import { join } from "node:path";
 const src = (file: string) => readFileSync(join(import.meta.dir, "../../src", file), "utf8");
 /** The source with every run of white space as one space, for checks across a formatter's line breaks. */
 const flat = (file: string) => src(file).replace(/\s+/g, " ");
-const route = (file: string) => join(import.meta.dir, "../../app/(app)/(main)", file);
+const route = (file: string) => join(import.meta.dir, "../../app/(app)/(main,sheet)", file);
 
 describe("the workspace's settings: one header standard", () => {
   test("a list of places to go takes the pushed lists' large title, a form keeps the compact bar", () => {
@@ -62,9 +62,6 @@ describe("the workspace's settings: one header standard", () => {
     expect(flat("features/me/DeleteAccountScreen.tsx")).toContain("<LoadFailed onRetry={() => void plan.refetch()} />");
     expect(flat("features/me/PreferencePages.tsx")).toContain("<LoadFailed onRetry={() => void prefs.refetch()} />");
     expect(flat("features/me/ApprovalsPage.tsx")).toContain("<LoadFailed onRetry={() => void covers.refetch()} />");
-    expect(flat("features/categories/CategoryScreens.tsx")).toContain(
-      "<LoadFailed onRetry={() => void categories.refetch()} />",
-    );
   });
 });
 
@@ -72,7 +69,7 @@ describe("choosing: pushed pickers and the app's short menu, never a list grown 
   test("an agent's level of access is picked from its levels, the one in use checked", () => {
     const access = flat("features/settings/AccessScreen.tsx");
     expect(access).toMatch(
-      /r\.levels\.map\(\(level\) => \(\{ label: t\(`access\.level\.\$\{level\}`\), checked: level === current,/,
+      /r\.levels\.map\(\(level\) => \(\{ label: t\(`access\.level\.\$\{levelWord\(r\.area, level\)\}`\), checked: level === current,/,
     );
     expect(access).toContain("menu disabled={busyAgents.has(a.id)} onPress={() => chooseLevel(a, r, name, level)}");
     expect(access).not.toContain("nextLevel");
@@ -149,11 +146,7 @@ describe("the standard components, never look-alikes", () => {
     );
   });
 
-  test("deleting a category asks through the app's one confirmation; forms ask before leaving with changes", () => {
-    const categories = src("features/categories/CategoryScreens.tsx");
-    expect(categories).not.toContain("Alert.alert(");
-    expect(categories).toContain("confirmAction({");
-    expect(categories.match(/useUnsavedGuard\(/g)?.length).toBe(2);
+  test("forms ask before leaving with changes", () => {
     expect(src("features/settings/SkillsScreen.tsx")).toContain("const leave = useUnsavedGuard(dirty);");
   });
 

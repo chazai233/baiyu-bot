@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  CO_AUTHOR_CASE_PROTOCOL,
   createFakeErrorReporter,
+  listenResumedTopic,
   MACHINE_PROTOCOL_VERSION,
   orgTopic,
+  type PubSub,
   RUNNER_STOPPED_CLOSE,
   type ServerFrame,
   sealSecret,
@@ -20,6 +23,7 @@ import {
   deleteMachine,
   deliverSecret,
   drainOutbox,
+  enableCaches,
   executeRun,
   expireSecretRequests,
   ForbiddenError,
@@ -34,22 +38,30 @@ import {
   type MachineHub,
   MachineOfflineError,
   MachineRequestError,
+  type MachineRow,
   machineAgents,
   NotFoundError,
   offlineCause,
   postPersonMessage,
   receiveMachineUpload,
+  reconnectEnds,
   registerPushDevice,
   removeAgentSecret,
   removeMember,
   renameMachine,
   renderPush,
+  SERVER_DOWN_LONGEST_MS,
+  SERVER_STOP_CLOSE,
   SERVER_STOP_TASK_GRACE_MS,
   type SecretRequestView,
   secretSite,
   setAgentCoAuthor,
   setAgentComputerTarget,
   setMyLocale,
+  setServerStartedAt,
+  shownMaintenance,
+  shownMoving,
+  shownReconnecting,
   TASK_OFFLINE_GRACE_MS,
   type ToolContext,
 } from "../src";
@@ -174,6 +186,36 @@ describe("a runner that dies mid-request (brain turns never stay working)", () =
     expect(rpc?.status).toBe("failed");
   });
 
+  test("a row a little stale while its replica still holds the socket: the turn goes on, never canceled", async () => {
+    f = await setup({ machines: true });
+    const hubA = f.machineHub as MachineHub;
+    const hubB = createMachineHub({
+      db: f.db,
+      pubsub: f.pubsub,
+      replicaId: "replica-b",
+      rpcPollMs: 10,
+      rpcLivenessMs: 20,
+    });
+    hubs.push(hubB);
+    const paired = await pair();
+    const runner = fakeRunner(hubA);
+    await runner.hello(paired.token);
+    const turn = hubB.call(paired.machineId, brainTurn());
+    await until(() => runner.sent.some((s) => s.type === "request" && s.op === "brain.turn"));
+    const lastSeen = (ms: number) =>
+      f.db
+        .update(schema.machines)
+        .set({ lastSeenAt: new Date(Date.now() - ms) })
+        .where(eq(schema.machines.id, paired.machineId));
+    // Its disk made its writes wait: no pong for a while, so the row is past `machineOnline`'s 75 s.
+    await lastSeen(90_000);
+    expect(await within(turn, 120)).toBe("pending");
+    // Far past what the holder would keep: that replica is gone, the turn is a drop its runner holds for the reattach.
+    await lastSeen(10 * 60_000);
+    expect(await within(turn, 300)).toBeInstanceOf(MachineDroppedError);
+    expect(runner.sent.some((s) => s.type === "cancel")).toBe(false);
+  });
+
   test("no pong: the socket's requests fail and the machine goes offline even if its close never comes", async () => {
     f = await setup({ machines: true });
     const hub = createMachineHub({ db: f.db, pubsub: f.pubsub, replicaId: "replica-p", heartbeatMs: 20 });
@@ -237,6 +279,62 @@ describe("a runner that dies mid-request (brain turns never stay working)", () =
     expect(
       offlineCause({ kind: "connected", disconnects, lastSeenAt: new Date("2026-01-01T10:05:00Z") }, false),
     ).toBeNull();
+  });
+
+  test("just gone, it reads reconnecting for the outage grace; quit, moved away or asleep, never", () => {
+    const seen = new Date("2026-01-01T10:00:00Z");
+    const at = "2026-01-01T10:00:05.000Z";
+    const after = (ms: number) => new Date(seen.getTime() + ms);
+    const row = (code: number, more: Partial<MachineRow> = {}) => ({
+      kind: "connected" as const,
+      online: false,
+      deletedAt: null,
+      lastSeenAt: seen,
+      movingAt: null,
+      maintenance: null,
+      movedToMachineId: null,
+      standbyAt: null,
+      wakeWantedAt: null,
+      disconnects: [{ connectedAt: at, at, code, reason: "" }],
+      ...more,
+    });
+    const dropped = row(1006);
+    expect(shownReconnecting(dropped, after(30_000))).toEqual({
+      kind: "reconnecting",
+      since: at,
+      eta: after(TASK_OFFLINE_GRACE_MS).toISOString(),
+      detail: null,
+      away: true,
+    });
+    expect(shownMaintenance(dropped, after(30_000))?.kind).toBe("reconnecting");
+    // Apps from before `maintenance` read `moving` as a move: reconnecting is never one.
+    expect(shownMoving(dropped, after(30_000))).toBe(false);
+    expect(shownReconnecting(dropped, after(TASK_OFFLINE_GRACE_MS))).toBeNull();
+    expect(shownReconnecting(row(RUNNER_STOPPED_CLOSE), after(30_000))).toBeNull();
+    expect(shownReconnecting(row(1006, { movedToMachineId: "m2" }), after(30_000))).toBeNull();
+    expect(shownReconnecting(row(1006, { deletedAt: seen }), after(30_000))).toBeNull();
+    expect(shownReconnecting(row(1006, { kind: "managed", standbyAt: seen }), after(30_000))).toBeNull();
+    expect(shownReconnecting(row(1006, { online: true, lastSeenAt: after(25_000) }), after(30_000))).toBeNull();
+
+    // Cut off by our own stop: no runner could dial back while the server was down, so it counts from its start.
+    const stopped = row(SERVER_STOP_CLOSE.code);
+    expect(shownReconnecting(stopped, after(5 * 60_000))).toBeNull();
+    try {
+      setServerStartedAt(after(4 * 60_000).getTime());
+      const m = shownReconnecting(stopped, after(5 * 60_000));
+      expect(m?.eta).toBe(after(4 * 60_000 + TASK_OFFLINE_GRACE_MS).toISOString());
+      expect(reconnectEnds({ lastSeenAt: seen.toISOString(), maintenance: m })).toBe(Date.parse(m?.eta ?? ""));
+      // A drop of its own is counted from its last sign of life, whenever the server started.
+      expect(shownReconnecting(dropped, after(5 * 60_000))).toBeNull();
+      expect(shownReconnecting(stopped, after(4 * 60_000 + TASK_OFFLINE_GRACE_MS))).toBeNull();
+      // Cut off by a stop long before this start (it never came back): offline at once, not reconnecting again.
+      setServerStartedAt(after(SERVER_DOWN_LONGEST_MS + 60_000).getTime());
+      expect(shownReconnecting(stopped, after(SERVER_DOWN_LONGEST_MS + 90_000))).toBeNull();
+    } finally {
+      setServerStartedAt(null);
+    }
+    expect(reconnectEnds({ lastSeenAt: seen.toISOString() })).toBe(after(TASK_OFFLINE_GRACE_MS).getTime());
+    expect(reconnectEnds({ lastSeenAt: null })).toBe(Number.NEGATIVE_INFINITY);
   });
 
   test("a silent runner is dropped two heartbeats after its last pong, as the runner drops a silent server", async () => {
@@ -530,10 +628,21 @@ describe("a runner that dies mid-request (brain turns never stay working)", () =
       );
     await runner.frame({ type: "pong", at: 1, load: { ...base, diskFreeGb: 40, diskUse: 0.6, sharedGb: 2.5 } });
     expect(await warnings()).toEqual([]);
-    expect((await listMachines(f.db, f.owner.id, f.org.id))[0]?.disk).toEqual({ freeGb: 40, use: 0.6, sharedGb: 2.5 });
+    expect((await listMachines(f.db, f.owner.id, f.org.id))[0]?.disk).toEqual({
+      freeGb: 40,
+      use: 0.6,
+      sharedGb: 2.5,
+      sizeGb: null,
+      parts: null,
+    });
 
     await runner.frame({ type: "pong", at: 2, load: { ...base, diskFreeGb: 9, diskUse: 0.91, sharedGb: 30 } });
-    await runner.frame({ type: "pong", at: 3, load: { ...base, diskFreeGb: 8, diskUse: 0.92, sharedGb: 31 } });
+    const parts = { projects: 20, apps: 15, agents: 40, caches: 12, system: 6 };
+    await runner.frame({
+      type: "pong",
+      at: 3,
+      load: { ...base, diskFreeGb: 8, diskUse: 0.92, sharedGb: 31, diskGb: 100, diskParts: parts },
+    });
     const [warned] = await warnings();
     expect(await warnings()).toHaveLength(1);
     expect(warned?.source).toMatchObject({ machineId: paired.machineId, label: "Build box" });
@@ -541,7 +650,13 @@ describe("a runner that dies mid-request (brain turns never stay working)", () =
 
     // A runner that restarts reports once without the disk: the page keeps it and nobody hears it again.
     await runner.frame({ type: "pong", at: 4, load: base });
-    expect((await listMachines(f.db, f.owner.id, f.org.id))[0]?.disk).toEqual({ freeGb: 8, use: 0.92, sharedGb: 31 });
+    expect((await listMachines(f.db, f.owner.id, f.org.id))[0]?.disk).toEqual({
+      freeGb: 8,
+      use: 0.92,
+      sharedGb: 31,
+      sizeGb: 100,
+      parts,
+    });
     await runner.frame({ type: "pong", at: 5, load: { ...base, diskFreeGb: 8, diskUse: 0.92 } });
     // Hovering at the line: under 85% but not under 80% doesn't arm it again.
     await runner.frame({ type: "pong", at: 6, load: { ...base, diskFreeGb: 14, diskUse: 0.83 } });
@@ -607,6 +722,37 @@ describe("a runner that dies mid-request (brain turns never stay working)", () =
       os: "linux",
       browser_failure: "missing",
     });
+  });
+
+  test("browser.changed: what the computer's browser runs on is kept, and a Chrome that went missing is told", async () => {
+    f = await setup();
+    const hub = createMachineHub({ db: f.db, pubsub: f.pubsub });
+    hubs.push(hub);
+    const paired = await pair();
+    const notices = async () =>
+      (await listNotifications({ db: f.db }, f.owner.id, f.org.id, { limit: 50 })).items.filter(
+        (n) => n.kind === "computer_no_chrome",
+      );
+    const browserOn = { folders: [], tools: { claude: true, codex: false, commands: true, browser: true } };
+    const runner = fakeRunner(hub);
+    await runner.hello(paired.token, {
+      browser: { available: true, chrome: "Google Chrome 156.0.8078.79" },
+      access: browserOn,
+    });
+    const view = async () => (await listMachines(f.db, f.owner.id, f.org.id))[0]?.browser;
+    expect(await view()).toMatchObject({ chromeMissing: false, chromeForTesting: false });
+
+    await runner.frame({ type: "browser.changed", browser: { available: true, chromeMissing: true } });
+    expect(await view()).toMatchObject({ chrome: null, chromeMissing: true });
+    expect(await notices()).toHaveLength(1);
+    // Said again while still missing: nobody hears it twice.
+    await runner.frame({ type: "browser.changed", browser: { available: true, chromeMissing: true } });
+    expect(await notices()).toHaveLength(1);
+
+    const cft = { available: true, chrome: "Chrome for Testing 158.0.8127.107", chromeForTesting: true };
+    await runner.frame({ type: "browser.changed", browser: cft });
+    expect(await view()).toMatchObject({ chrome: cft.chrome, chromeMissing: false, chromeForTesting: true });
+    runner.disconnect();
   });
 
   test("a Claude login self-check that fails is reported once per reason, with the computer's tags", async () => {
@@ -1040,6 +1186,18 @@ describe("hub", () => {
     expect(after).toMatchObject({ online: false, connectedReplica: null });
     expect(statuses).toContainEqual({ type: "machine.status", machineId: paired.machineId, online: false });
     await expect(hub.call(paired.machineId, { op: "list", path: "", depth: 1 })).rejects.toThrow(MachineOfflineError);
+
+    // A host computer whose display name is still its uncustomized hostname updates `name` on `hello`.
+    await f.db
+      .update(schema.machines)
+      .set({ kind: "host", name: "vps-old", hostname: "vps-old" })
+      .where(eq(schema.machines.id, paired.machineId));
+    const hostRunner = fakeRunner(hub);
+    await hostRunner.hello(paired.token, { hostname: "vps-new", exec: true });
+    expect(hostRunner.sent[0]).toMatchObject({ type: "welcome", name: "vps-new" });
+    const [migrated] = await f.db.select().from(schema.machines);
+    expect(migrated).toMatchObject({ kind: "host", name: "vps-new", hostname: "vps-new" });
+    await hostRunner.disconnect();
   });
 
   test("requests, live output, cancel, errors; a second runner replaces the first; delete closes it", async () => {
@@ -1118,6 +1276,49 @@ describe("hub", () => {
 
     await runner.disconnect();
     await expect(hubB.call(paired.machineId, { op: "list", path: "", depth: 1 })).rejects.toThrow(MachineOfflineError);
+  });
+
+  test("a reply whose signal was lost waits for the caller's next read, which a pub/sub that missed events brings now", async () => {
+    f = await setup({ machines: true });
+    const hubA = f.machineHub as MachineHub;
+    // B never hears replies: only its own read of the row can see one.
+    const deaf: PubSub = {
+      publish: (topic, event) => f.pubsub.publish(topic, event),
+      subscribe: (topic, handler) =>
+        topic.startsWith("machine-rpc-reply:") ? () => {} : f.pubsub.subscribe(topic, handler),
+    };
+    const hubB = createMachineHub({ db: f.db, pubsub: deaf, replicaId: "replica-b" });
+    hubs.push(hubB);
+    const paired = await pair();
+    const runner = fakeRunner(hubA);
+    await runner.hello(paired.token);
+    runner.files.set("notes.txt", new TextEncoder().encode("hi"));
+
+    const read = hubB.call(paired.machineId, { op: "read", path: "notes.txt", maxBytes: 100 });
+    await until(async () => (await f.db.select().from(schema.machineRpc))[0]?.status === "done", "the reply");
+    // While the pub/sub delivers, B reads its row only every RPC_QUIET_POLL_MS.
+    expect(await within(read, 1000)).toBe("pending");
+    await f.pubsub.publish(listenResumedTopic, { type: "pubsub.resumed", full: false });
+    expect(await within(read, 500)).toBe("resolved");
+  });
+
+  test("a computer that left this replica for another reads as online here at once, its kept row dropped", async () => {
+    f = await setup({ machines: true });
+    const hubA = f.machineHub as MachineHub;
+    const hubB = createMachineHub({ db: f.db, pubsub: f.pubsub, replicaId: "replica-b" });
+    hubs.push(hubB);
+    const paired = await pair();
+    enableCaches();
+    try {
+      const first = fakeRunner(hubA);
+      await first.hello(paired.token);
+      expect(await hubA.status(paired.machineId)).toMatchObject({ online: true });
+      await first.disconnect();
+      await fakeRunner(hubB).hello(paired.token);
+      expect(await hubA.status(paired.machineId)).toMatchObject({ online: true });
+    } finally {
+      enableCaches(false);
+    }
   });
 
   test("a row left online by a replica that died is offline once stale", async () => {
@@ -1242,7 +1443,7 @@ describe("tools on a connected machine", () => {
         id: f.agent.id,
         handle: "dev",
         name: "Dev",
-        ...(r.op === "exec" ? { coAuthors: ["Co-authored-by: Dev <noreply@agentes.chat>"] } : {}),
+        ...(r.op === "exec" ? { coAuthors: ["Co-Authored-By: Dev <noreply@agentes.chat>"] } : {}),
       });
     }
     // A person asked to turn it off: the next command goes without it.
@@ -1270,9 +1471,18 @@ describe("tools on a connected machine", () => {
     await kind("connected");
 
     await runner.disconnect();
+    // Just gone, it is reconnecting: the agent hears it comes back, not that someone must start it.
+    const blip = await call(ctx, "run_code", { language: "bash", code: "ls" });
+    expect(blip).toMatchObject({ isError: true });
+    expect(blip.content).toContain("The computer Build box is reconnecting, back in about 2 minutes.");
+    // Gone past the grace: offline, with the way out.
+    await f.db
+      .update(schema.machines)
+      .set({ lastSeenAt: new Date(Date.now() - TASK_OFFLINE_GRACE_MS - 1000) })
+      .where(eq(schema.machines.id, paired.machineId));
     const offline = await call(ctx, "run_code", { language: "bash", code: "ls" });
     expect(offline).toMatchObject({ isError: true });
-    expect(offline.content).toContain("The computer Build box is offline. Ask its owner to start the runner.");
+    expect(offline.content).toContain("The computer Build box is offline. Ask its owner to start agentes.chat there.");
     // The workspace's own computer has no runner for anyone to start: it comes back by itself.
     await kind("managed");
     const away = await call(ctx, "run_code", { language: "bash", code: "ls" });
@@ -2450,4 +2660,36 @@ test("personal computer IPs are neither stored nor broadcast to workspace reader
     .set({ egress: { ip: "8.8.8.8", at: new Date().toISOString() } })
     .where(eq(schema.machines.id, paired.machineId));
   for (const actor of [f.owner, guest]) expect((await listMachines(f.db, actor.id, f.org.id))[0]?.egress).toBeNull();
+});
+
+test("a warm start carries the agent its turn will: the same co-author line, so the turn takes its process", async () => {
+  f = await setup({ machines: true });
+  const hub = f.machineHub as MachineHub;
+  const paired = await pair();
+  const runner = fakeRunner(hub, { dead: true });
+  await runner.hello(paired.token);
+  const agent = { id: f.agent.id, handle: "dev", name: "Dev" };
+  const runId = crypto.randomUUID();
+  void hub.call(paired.machineId, { ...brainTurn(runId), agent }).catch(() => {});
+  const { session, cwd, kind } = brainTurn(runId);
+  void hub.call(paired.machineId, { op: "brain.warm", runId, kind, session, cwd, agent }).catch(() => {});
+  await until(() => runner.sent.filter((s) => s.type === "request").length === 2);
+  const [turn, warm] = ["brain.turn", "brain.warm"].map(
+    (op) => (runner.sent.find((s) => s.type === "request" && s.op === op) as Request | undefined)?.agent,
+  );
+  expect(turn).toMatchObject({ coAuthors: [expect.stringContaining("Co-Authored-By: Dev")] });
+  expect(warm).toEqual(turn);
+});
+
+test("a runner older than protocol 85 gets the co-author line in the only capitals it takes", async () => {
+  f = await setup({ machines: true });
+  const hub = f.machineHub as MachineHub;
+  const paired = await pair();
+  const runner = fakeRunner(hub, { dead: true });
+  await runner.hello(paired.token, { protocol: CO_AUTHOR_CASE_PROTOCOL - 1 });
+  const agent = { id: f.agent.id, handle: "dev", name: "Dev" };
+  void hub.call(paired.machineId, { ...brainTurn(crypto.randomUUID()), agent }).catch(() => {});
+  await until(() => runner.sent.some((s) => s.type === "request"));
+  const turn = (runner.sent.find((s) => s.type === "request") as Request | undefined)?.agent;
+  expect(turn).toMatchObject({ coAuthors: ["Co-authored-by: Dev <noreply@agentes.chat>"] });
 });

@@ -168,7 +168,6 @@ describe("the fold in the app (ADR 0212)", () => {
       ],
       ["src/features/chat/DatePill.tsx", ["room && { left: room.left, right: room.right }"]],
       ["src/features/chat/ChannelWelcome.tsx", ["room && insetPastFold(room, 16)"]],
-      ["src/features/files/ImageViewer.tsx", ["foldSide && insetPastFold(foldSide, SCREEN_X)"]],
       // A control centered on the screen: beside the fold.
       ["src/features/live-files/slides/Island.tsx", ["room && besideFold(room)"]],
       ["src/features/computer/EdgeDock.tsx", ["room && besideFold(room)"]],
@@ -215,7 +214,8 @@ describe("the fold in the app (ADR 0212)", () => {
     const dock = src("src/features/chat/screen/ChatDock.tsx");
     const wrap = dock.indexOf('<View pointerEvents="box-none" style={room && padPastFold(room, 0)}>');
     expect(dock.indexOf("<Animated.View style={[styles.float, floatRest]}", wrap)).toBeGreaterThan(wrap);
-    // The box's background stays across the screen: it fills the box whatever its padding.
-    expect(dock).toContain('<View pointerEvents="none" style={StyleSheet.absoluteFill}>');
+    // The box's background stays across the screen: it fills the box whatever its padding (its top moves down on the
+    // glass, `DockBox`).
+    expect(dock).toContain('<Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, ground]}>');
   });
 });

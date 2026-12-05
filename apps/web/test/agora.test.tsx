@@ -8,13 +8,12 @@ setupDom();
 import type { AgentStatus, AgentWork, ManagedTask, PendingReturn, TaskManagerView } from "@agenteschat/client";
 import { formatTime } from "@agenteschat/client/lib/format";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
-import { colorOf } from "@/components/Sky";
 import { ADA_ID, ATLAS_ID, createFakeApi, ENG_ID, type FakeState, GENERAL_ID, ORG_ID, seedState } from "./fake-api";
 import { notification } from "./fakes/notifications";
 import { renderApp, screen, settle, showIn } from "./render";
 
 /**
- * Agora (ADR 0128 addendum of 2026-11-14): a button beside "Ir para…" whose glyph says the workspace's state, and its
+ * Agora (ADR 0128 addendum of 2026-11-14): a button beside "Ir para" whose glyph says the workspace's state, and its
  * list: what waits on you, who works and what is on hold, one line a row, the row opening its place.
  */
 
@@ -185,12 +184,12 @@ async function go(state: FakeState) {
 }
 
 describe("the button", () => {
-  test("between Ir para… and the collapse: the task manager's icon at rest, its tip says nobody works", async () => {
+  test("at the tool column's foot, over the collapse: the task manager's icon at rest, its tip says nobody works", async () => {
     await go(seedState());
-    const row = nav().querySelector(".sidebar__jump-row") as HTMLElement;
-    expect([...row.children].map((c) => c.getAttribute("aria-label") ?? c.className)).toEqual([
-      "sidebar__jump",
+    const column = nav().querySelector(".sidebar__col") as HTMLElement;
+    expect([...column.children].slice(-3).map((c) => c.getAttribute("aria-label"))).toEqual([
       "Agora",
+      "Configurações",
       "Minimizar barra lateral",
     ]);
     expect(agora().dataset.mark).toBe("idle");
@@ -199,7 +198,7 @@ describe("the button", () => {
     expect(agora().querySelector(".ac-count, .ac-badge")).toBeNull();
   });
 
-  test("work running: the orbit in the longest-running agent's tones; amber wins once something waits on you", async () => {
+  test("work running: the faces at work, each in its own aura; amber wins once something waits on you", async () => {
     const state = seedState();
     state.agentStatuses = [
       status(ADA_ID, { working: true, work: work({ since: ago(5) }) }),
@@ -207,8 +206,11 @@ describe("the button", () => {
     ];
     await go(state);
     expect(agora().dataset.mark).toBe("working");
-    const orbit = agora().querySelector("canvas.ac-pixspin") as HTMLElement;
-    expect(orbit.dataset.color).toBe(colorOf(state.agents.find((a) => a.id === ATLAS_ID)));
+    // Each agent at work its own face and aura (ADR 0084 §26), never one loader in the first one's tones.
+    expect(agora().querySelector(".ac-pixspin")).toBeNull();
+    const faces = agora().querySelectorAll(".agora-btn__faces > .ac-avatar");
+    expect(faces).toHaveLength(2);
+    for (const face of faces) expect(face.querySelector(".ac-aura")).not.toBeNull();
     expect(agora().getAttribute("title")).toBe("2 agentes trabalhando");
     cleanup();
 
@@ -341,7 +343,7 @@ describe("the list", () => {
     expect(within(list()).queryAllByRole("heading")).toEqual([]);
   });
 
-  test("work only where the reader can't list it: never 'nobody works' under an orbiting button", async () => {
+  test("work only where the reader can't list it: never 'nobody works' under a button showing faces at work", async () => {
     const state = seedState({
       taskManager: {
         tasks: [],
@@ -360,7 +362,7 @@ describe("the list", () => {
     expect(within(list()).getByText("Mais 1 tarefa em conversas que você não vê.")).toBeTruthy();
   });
 
-  test("what else waits on you leads to Esperando você, with the sidebar's count", async () => {
+  test("what else waits on you leads to the inbox on what waits (ADR 0218), with the sidebar's count", async () => {
     // A request to join and nothing of the agents': the button is amber, and the list says why.
     const state = seedState({
       taskManager: { tasks: [], ended: [], hidden: { total: 0, working: 0, byAgent: {} }, computers: [], activity: {} },
@@ -374,7 +376,9 @@ describe("the list", () => {
     expect(line.getAttribute("href")).toBe(`/org/${ORG_ID}/waiting`);
     expect(line.closest(".agora-row")?.querySelector(".rq-wait--still")).not.toBeNull();
     await click(line);
-    expect(router.state.location.pathname).toBe(`/org/${ORG_ID}/waiting`);
+    // The address what waits once had opens the inbox on that filter.
+    expect(router.state.location.pathname).toBe(`/org/${ORG_ID}/notifications`);
+    expect(router.state.location.search).toEqual({ filter: "waiting" });
     expect(screen().queryByRole("dialog", { name: "Agora" })).toBeNull();
     cleanup();
 
@@ -494,25 +498,28 @@ describe("the list", () => {
 });
 
 describe("the rail and the Mac app", () => {
-  test("its box is the collapse's: 32 beside ⌘K, the rail's 40px tile, 40 under a finger; the title bar keeps ⌘K centred", () => {
+  test("its box is the collapse's: 32 beside ⌘K, the rail's 40px tile, 40 under a finger; the Mac app hides only the collapse", () => {
     const css = readFileSync(join(import.meta.dir, "../src/layout.css"), "utf8");
     expect(css).toContain(":is(.sidebar__collapse, .sidebar__agora).ac-btn {");
     expect(css).toContain('.sidebar[data-rail="true"] :is(.sidebar__collapse, .sidebar__agora).ac-btn {');
     expect(css).toContain('.sidebar:not([data-rail="true"]) :is(.sidebar__collapse, .sidebar__agora).ac-btn {');
     const desktop = readFileSync(join(import.meta.dir, "../src/desktop.css"), "utf8");
-    expect(desktop).toContain("--titlebar-end: calc(var(--control-h-sm) + 12px);");
-    expect(desktop).toContain(".sidebar__org--person .sidebar__agora");
+    expect(desktop).toContain(
+      "html[data-desktop] :is(.sidebar__collapse, .sidebar__head-collapse) {\n  display: none;",
+    );
+    expect(desktop).not.toContain(".sidebar__jump-row");
+    expect(desktop).not.toContain(".sidebar__agora");
   });
 
-  test("the rail: Agora is a tile under ⌘K, the toggle under it", async () => {
+  test("collapsed, the column stays: Agora a tile at its foot, the toggle under it", async () => {
     await go(seedState());
     await click(within(nav()).getByRole("button", { name: "Minimizar barra lateral" }));
     try {
       expect(nav().dataset.rail).toBe("true");
-      const row = nav().querySelector(".sidebar__jump-row") as HTMLElement;
-      expect([...row.children].map((c) => c.getAttribute("aria-label") ?? c.className)).toEqual([
-        "sidebar__jump",
+      const column = nav().querySelector(".sidebar__col") as HTMLElement;
+      expect([...column.children].slice(-3).map((c) => c.getAttribute("aria-label"))).toEqual([
         "Agora",
+        "Configurações",
         "Expandir barra lateral",
       ]);
     } finally {
@@ -520,14 +527,21 @@ describe("the rail and the Mac app", () => {
     }
   });
 
-  test("in the Mac app, Agora sits at the title bar's end", async () => {
+  test("in the Mac app, Ir para and Agora stay in the tool column: the title bar holds the toggle, back and forward alone", async () => {
     const w = window as { __agentesDesktop?: unknown; __TAURI_INTERNALS__?: unknown };
     w.__agentesDesktop = { version: "0.6.0" };
     w.__TAURI_INTERNALS__ = { invoke: async (cmd: string) => (cmd === "this_mac" ? { orgs: [] } : {}) };
     try {
       await go(seedState());
       const bar = document.querySelector("header.titlebar") as HTMLElement;
-      expect(bar.lastElementChild?.getAttribute("aria-label")).toBe("Agora");
+      expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual([
+        "Minimizar barra lateral",
+        "Voltar",
+        "Avançar",
+      ]);
+      const column = within(nav()).getByRole("toolbar", { name: "Ferramentas" });
+      expect(within(column).getByRole("button", { name: "Ir para" })).toBeTruthy();
+      expect(within(column).getByRole("button", { name: "Agora" })).toBeTruthy();
     } finally {
       delete w.__agentesDesktop;
       delete w.__TAURI_INTERNALS__;

@@ -3,7 +3,7 @@ import { setupDom } from "@agenteschat/ui/testing/dom";
 
 setupDom();
 
-import type { ManagedTask } from "@agenteschat/client";
+import type { AuditRow, ManagedTask } from "@agenteschat/client";
 import { act, cleanup, fireEvent, within } from "@testing-library/react";
 import { ADA_ID, createFakeApi, ENG_ID, ORG_ID, seedState } from "./fake-api";
 import { renderApp, screen, settle, showIn } from "./render";
@@ -43,24 +43,28 @@ describe("a request card at its worst", () => {
     await renderApp(`/org/${ORG_ID}/c/${ENG_ID}`, { api: createFakeApi(worst("pending")) });
     await settle(4);
     const card = screen().getByRole("group", { name: "Pedido de aprovação" });
-    expect(card.querySelector(".rq__lead code.ac-inlinecode")?.textContent).toBe(
+    expect(card.querySelector(".rq__why code.ac-inlinecode")?.textContent).toBe(
       "bun test apps/web/test/request-card.test.tsx",
     );
-    expect(card.querySelector(".rq__lead strong")?.textContent).toBe("aprovação");
-    const more = card.querySelector(".rq__wt > .rq__more") as HTMLElement;
+    expect(card.querySelector(".rq__why strong")?.textContent).toBe("aprovação");
+    const more = card.querySelector(":scope > .rq__more") as HTMLElement;
     expect(more).toBeTruthy();
     await act(async () => fireEvent.click(more));
     await settle(3);
+    // The text it will write stands on its own over the decision (ADR 0273); the other values are rows, a long one
+    // on a row of its own.
+    expect(card.querySelector(".rq-change")?.textContent).toContain(LONG_VALUE);
     const rows = [...card.querySelectorAll(".ap-exact__rows > div")] as HTMLElement[];
-    expect(rows.find((r) => r.textContent?.includes(LONG_VALUE))?.hasAttribute("data-long")).toBe(true);
+    expect(rows.find((r) => r.textContent?.includes(LONG_ADDRESS))?.hasAttribute("data-long")).toBe(true);
   });
 
   test("approved ahead: when it runs is a quiet line under who approved, never the card's time", async () => {
     await renderApp(`/org/${ORG_ID}/c/${ENG_ID}`, { api: createFakeApi(worst("approved")) });
     await settle(4);
     const pill = screen().getByRole("group", { name: "Aprovação concluída" });
-    expect(pill.querySelector(".rq__answer-note")?.textContent).toMatch(/^Agendado para /);
-    expect(pill.querySelector(".rq__answer-time")?.textContent).not.toMatch(/Agendado/);
+    // Folded to its title and how it ended (ADR 0273, addendum of 2026-12-03): when it runs is the note under it.
+    expect(pill.querySelector(".rq__result-note")?.textContent).toMatch(/^Agendado para /);
+    expect(pill.querySelector(".rq__result-line")?.textContent).not.toMatch(/Agendado/);
     expect(within(pill).getByRole("button", { name: "Cancelar" })).toBeTruthy();
   });
 
@@ -138,7 +142,7 @@ describe("an email to an address that never breaks on its own", () => {
     await renderApp(`/org/${ORG_ID}/c/${ENG_ID}`, { api: createFakeApi(state) });
     await settle(4);
     const card = screen().getByRole("group", { name: "Pedido de aprovação" });
-    expect(card.querySelector(".rq__wt b")?.textContent).toContain(LONG_ADDRESS);
+    expect(card.querySelector(".rq__heading b")?.textContent).toContain(LONG_ADDRESS);
   });
 });
 
@@ -175,6 +179,8 @@ describe("heads at their worst", () => {
     ).toEqual(["Mais opções", "Fechar"]);
   });
 
+  // A request's review is the details dialog now (the inbox decides requests on their own card: ADR 0218): opened here
+  // from the audit's row of the call that asked.
   test("a review's long Onde: each fact whole on its line, the undo trait a chip after the title", async () => {
     const state = seedState();
     const merge = state.approvals.find((a) => a.id === "ap-merge");
@@ -182,11 +188,37 @@ describe("heads at their worst", () => {
     Object.assign(merge, {
       params: { ...merge.params, repo: "agentes-chat/integracao-de-pagamentos-recorrentes-com-checkout", number: 4821 },
     });
-    await renderApp(`/org/${ORG_ID}/approvals?open=ap-merge`, { api: createFakeApi(state) });
+    const call: AuditRow = {
+      id: "a-merge",
+      at: new Date().toISOString(),
+      actor: { type: "agent", id: ADA_ID, name: "Ada" },
+      action: "tool.call",
+      target: { type: "tool", id: "github_merge" },
+      details: { kind: "external", behind: "person", approvalId: "ap-merge", input: {} },
+      runId: "run-1",
+      channelId: ENG_ID,
+      channel: { id: ENG_ID, name: "eng", kind: "channel" },
+      onBehalfOf: { id: "u-walter", name: "Walter" },
+      outcome: "pending",
+      approval: { id: "ap-merge", status: "pending", decidedBy: null },
+      secret: null,
+    };
+    state.audit = [call];
+    await renderApp(`/org/${ORG_ID}/settings/audit`, { api: createFakeApi(state) });
     await settle(8);
-    const pane = document.querySelector(".ap-review") as HTMLElement;
-    expect(pane.querySelector(".ap-review__title + .ap-review__undo")?.textContent).toBe("Reversível");
-    expect([...pane.querySelectorAll(".ac-facts__label")].map((l) => l.textContent)).not.toContain("Desfazer");
+    await act(async () => fireEvent.click(document.querySelector(".audit-row") as HTMLElement));
+    await act(async () => fireEvent.click(screen().getByRole("link", { name: "Ver o pedido" })));
+    await settle(6);
+    const review = document.querySelector(".ap-dialog") as HTMLElement;
+    const chip = review.querySelector(".ap-review__undo") as HTMLElement;
+    expect(chip.textContent).toBe("Reversível");
+    // The last thing in the title, after its words.
+    const title = chip.parentElement as HTMLElement;
+    expect(title.lastElementChild).toBe(chip);
+    expect(title.textContent).toMatch(/\S+\s*Reversível$/);
+    const labels = [...review.querySelectorAll(".ac-facts__label")].map((l) => l.textContent);
+    expect(labels).toContain("Onde");
+    expect(labels).not.toContain("Desfazer");
   });
 });
 

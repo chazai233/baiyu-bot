@@ -1,5 +1,5 @@
 import type { Actor, Message, ThreadInfo, ThreadStartMeta } from "@agenteschat/client";
-import { runsInChannel, useChannelThreads } from "@agenteschat/client";
+import { repliesUnder, runsInChannel, useChannelThreads, usePrefetchConversation } from "@agenteschat/client";
 import {
   returnClock,
   type ThreadWorkState,
@@ -9,19 +9,20 @@ import {
   WORK_TICK_MS,
   workTime,
 } from "@agenteschat/client/lib/agent-work";
-import { formatTime, relativeTime } from "@agenteschat/client/lib/format";
+import { formatTime, joinNames, relativeTime } from "@agenteschat/client/lib/format";
 import { threadMessageCount, threadTitle } from "@agenteschat/client/lib/threads";
 import { AvatarStack, Button, CountBadge, Icon, Popover } from "@agenteschat/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActorAvatar, AgentSpinner } from "@/components/AgentAvatar";
+import { ActorAvatar, WorkingFace } from "@/components/AgentAvatar";
 import { actorKey, useActors } from "@/components/actors";
 import { useChannelActions } from "@/components/channel-actions";
 import { useNow } from "@/components/missions/MissionBits";
 import { useOrg } from "@/components/org-context";
 import { WaitMark } from "@/components/RequestCard";
 import { useDirectory } from "@/hooks/useDirectory";
+import { useStorePart, type ValueStore } from "@/lib/value-store";
 import { useStreams } from "@/realtime/context";
 import { ThreadStatusChip } from "./ThreadBits";
 import "./threads.css";
@@ -35,14 +36,23 @@ import "./threads.css";
 export interface ChannelThreadsView {
   /** This channel's threads by root id (open and closed; archived ones aren't shown). */
   byId: Map<string, ThreadInfo>;
-  /** The thread open in the panel beside the channel (its line shows pressed). */
-  open: string | null;
   /** "Responder" threads by the message their line sits under, with how many replies went to the panel. */
   lines: Map<string, { thread: ThreadInfo; count: number }>;
 }
 
-export const ChannelThreadsContext = createContext<ChannelThreadsView | null>(null);
-export const useChannelThreadsView = () => useContext(ChannelThreadsContext);
+const NO_VIEW: ValueStore<ChannelThreadsView | null> = { get: () => null, subscribe: () => () => {} };
+/**
+ * The channel's threads (none in a thread view), as a store (`useValueStore`): each row reads its own thread
+ * (`useChannelThread`), so a reply landing in one redraws the row it is under, not every row.
+ */
+export const ChannelThreadsContext = createContext<ValueStore<ChannelThreadsView | null>>(NO_VIEW);
+/** The whole view, for what lays the rows out. */
+export const useChannelThreadsView = () => useStorePart(useContext(ChannelThreadsContext), (view) => view);
+/** The part of the view a row reads (its thread's line, whether the channel knows its thread). */
+export const useChannelThread = <P,>(pick: (view: ChannelThreadsView | null) => P) =>
+  useStorePart(useContext(ChannelThreadsContext), pick);
+/** The thread open in the panel beside the channel: its line shows pressed. */
+export const OpenThreadContext = createContext<string | null>(null);
 
 /**
  * "Abrir" for a thread: in a channel, the panel beside it; elsewhere, the
@@ -50,12 +60,14 @@ export const useChannelThreadsView = () => useContext(ChannelThreadsContext);
  */
 function OpenThread({
   threadId,
+  channelId,
   reply,
   pressed,
   className,
   children,
 }: {
   threadId: string;
+  channelId: string;
   reply?: boolean;
   /** Open in the panel right now. */
   pressed?: boolean;
@@ -64,15 +76,27 @@ function OpenThread({
 }) {
   const { org } = useOrg();
   const actions = useChannelActions();
+  // Pointed at or focused: its replies load before the click, so it opens on them, at its end, in one paint.
+  const prefetch = usePrefetchConversation(org.id);
+  const warm = () => prefetch(channelId, threadId);
   if (actions?.openThread) {
     return (
-      <button type="button" className={className} aria-pressed={pressed} onClick={() => actions.openThread?.(threadId)}>
+      <button
+        type="button"
+        className={className}
+        aria-pressed={pressed}
+        onPointerEnter={warm}
+        onFocus={warm}
+        onClick={() => actions.openThread?.(threadId)}
+      >
         {children}
       </button>
     );
   }
   return (
     <Link
+      onPointerEnter={warm}
+      onFocus={warm}
       className={className}
       to="/org/$orgId/threads/$threadId"
       params={{ orgId: org.id, threadId }}
@@ -91,18 +115,18 @@ function OpenThread({
  */
 export function ThreadReplyLine({ thread, count }: { thread: ThreadInfo; count: number }) {
   const { t } = useTranslation();
-  const view = useChannelThreadsView();
-  // A run in the thread right now (the list's `working` lags until it refetches): its agent's orbit.
+  const openId = useContext(OpenThreadContext);
+  // A run in the thread right now (the list's `working` lags until it refetches): its agent's face at work.
   const liveAgent = useStreams(
     (s) => runsInChannel(s, thread.channelId).find((r) => r.threadId === thread.id && r.status !== "failed")?.agentId,
   );
   const state = thread.state === "open" ? threadWorkState(thread, Boolean(liveAgent)) : null;
-  const people = thread.participants.flatMap((p) => (p.id ? [{ type: p.type, id: p.id }] : []));
+  const people = thread.participants.flatMap((p) => (p.id && p.type !== "app" ? [{ type: p.type, id: p.id }] : []));
   const at = thread.lastMessage?.createdAt ?? thread.lastActivityAt;
   const replies = t("threads.line.replies", { count });
-  const open = view?.open === thread.id;
+  const open = openId === thread.id;
   return (
-    <OpenThread threadId={thread.id} className="thread-line" pressed={open}>
+    <OpenThread threadId={thread.id} channelId={thread.channelId} className="thread-line" pressed={open}>
       <ThreadLineBody
         people={people}
         label={replies}
@@ -126,7 +150,43 @@ export function ThreadReplyLine({ thread, count }: { thread: ThreadInfo; count: 
   );
 }
 
-/** What a thread's work shows in its line: its state, since when, whose orbit while it works, a return's time. */
+/**
+ * Under a message in a channel that replies in threads (ADR 0214), while its agents work and no reply exists yet:
+ * "Ada está respondendo na thread", opening the thread. Once a reply lands, the thread's own line takes its place.
+ */
+export function ThreadReplyingLine({ messageId, channelId }: { messageId: string; channelId: string }) {
+  const { t } = useTranslation();
+  const actors = useActors();
+  const openId = useContext(OpenThreadContext);
+  const agentIds = useStreams((s) =>
+    [
+      ...new Set(
+        runsInChannel(s, channelId)
+          .filter((r) => repliesUnder(r, messageId))
+          .map((r) => r.agentId),
+      ),
+    ].join(","),
+  );
+  if (!agentIds) return null;
+  const people = agentIds.split(",").map((id) => ({ type: "agent" as const, id }));
+  return (
+    <OpenThread threadId={messageId} channelId={channelId} className="thread-line" pressed={openId === messageId}>
+      <ThreadLineBody
+        people={people}
+        replying
+        label={t("threads.line.replying", {
+          count: people.length,
+          names: joinNames(
+            people.map((p) => actors.name(p)),
+            t,
+          ),
+        })}
+      />
+    </OpenThread>
+  );
+}
+
+/** What a thread's work shows in its line: its state, since when, whose face is at work, a return's time. */
 export interface ThreadLineWork {
   state: ThreadWorkState;
   since?: string | null;
@@ -143,23 +203,32 @@ export function ThreadLineBody({
   label,
   work,
   at,
+  replying = false,
 }: {
   people: Actor[];
   label: string;
   work?: ThreadLineWork | null;
   at?: string | null;
+  /** Every agent in it is replying now: each face wears its own aura. */
+  replying?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const actors = useActors();
   // While a state shows, how long it has held takes the place of the last reply's time: never two clocks.
   const now = useNow(Boolean(work?.since || work?.laterAt), WORK_TICK_MS);
   const held = work ? workTime(i18n.language, work.since, now) : null;
+  const shown = people.slice(0, 3);
+  // The agent at work wears its aura on its face here (ADR 0084 §26); its face not among the three, its small face at
+  // work is the state's mark.
+  const worker = work?.state === "working" ? (work.agentId ?? null) : null;
+  const atWork = (p: Actor) => p.type === "agent" && (replying || p.id === worker);
+  const workerShown = shown.some(atWork);
   return (
     <>
       <span className="thread-line__who" aria-hidden="true">
         <AvatarStack>
-          {people.slice(0, 3).map((p) => (
-            <ActorAvatar key={actorKey(p)} actor={p} name={actors.name(p)} size="xs" framed />
+          {shown.map((p) => (
+            <ActorAvatar key={actorKey(p)} actor={p} name={actors.name(p)} size="xs" framed running={atWork(p)} />
           ))}
         </AvatarStack>
       </span>
@@ -169,7 +238,7 @@ export function ThreadLineBody({
           {work.state === "needsYou" ? (
             <WaitMark still />
           ) : work.state === "working" ? (
-            <AgentSpinner agentId={work.agentId} size={14} />
+            !workerShown && <WorkingFace agentId={worker} />
           ) : (
             <Icon name="clock" size={14} className="thread-line__clock" />
           )}
@@ -222,7 +291,7 @@ export function ThreadStartLine({
   const moved = thread?.context?.moved ?? start.moved;
   const open = (
     <Button size="sm" variant={moved ? "default" : "ghost"} asChild>
-      <OpenThread threadId={message.id}>
+      <OpenThread threadId={message.id} channelId={message.channelId}>
         <Icon name="thread" size={16} />
         {t("threads.line.open")}
       </OpenThread>
@@ -239,7 +308,7 @@ export function ThreadStartLine({
           {t("threads.line.moved", { count, title })}
           <small>
             {t("threads.line.by", {
-              name: dir.authorName(message.author),
+              name: dir.authorName(message.author, message.meta),
               time: formatTime(i18n.language, message.createdAt),
             })}
           </small>
@@ -254,28 +323,36 @@ export function ThreadStartLine({
       <Icon name="link" size={14} />
       <span>{t("threads.line.context", { title })}</span>
       <span aria-hidden="true">·</span>
-      <OpenThread className="thread-marker__open" threadId={message.id}>
+      <OpenThread className="thread-marker__open" threadId={message.id} channelId={message.channelId}>
         {t("threads.line.open")}
       </OpenThread>
     </div>
   );
 }
 
-/** A closed thread is one compact line in its channel: "Thread fechada · título · N mensagens". */
-export function ClosedThreadLine({ thread }: { thread: ThreadInfo }) {
+/**
+ * A closed thread is one compact line in its channel: "Thread fechada · título · N mensagens". `under`: under its
+ * root, which stays (a thread that closed by itself), in place of its replies' line.
+ */
+export function ClosedThreadLine({ thread, under }: { thread: ThreadInfo; under?: boolean }) {
   const { t } = useTranslation();
   return (
-    <div className="thread-closed" data-message-id={thread.id}>
+    <div
+      className={under ? "thread-closed thread-closed--under" : "thread-closed"}
+      {...(under ? {} : { "data-message-id": thread.id })}
+    >
       <span className="thread-closed__text ac-iconline">
         <Icon name="check" size={16} />
         <span>{t("threads.line.closed", { title: threadTitle(thread), count: threadMessageCount(thread) })}</span>
       </span>
       <span className="thread-closed__actions">
         <Button variant="link" asChild>
-          <OpenThread threadId={thread.id}>{t("threads.line.openShort")}</OpenThread>
+          <OpenThread threadId={thread.id} channelId={thread.channelId}>
+            {t("threads.line.openShort")}
+          </OpenThread>
         </Button>
         <Button variant="link" asChild>
-          <OpenThread threadId={thread.id} reply>
+          <OpenThread threadId={thread.id} channelId={thread.channelId} reply>
             {t("threads.line.reply")}
           </OpenThread>
         </Button>
@@ -365,7 +442,7 @@ export function ChannelThreadsButton({ channelId, channelName }: { channelId: st
               <b>{threadTitle(thread)}</b>
             </span>
             <span className="ac-mediarow__end">
-              <ThreadStatusChip thread={thread} />
+              <ThreadStatusChip thread={thread} face />
             </span>
             <small className="ac-mediarow__body thread-pop__sub">
               {t("threads.messages", { count: threadMessageCount(thread) })} ·{" "}

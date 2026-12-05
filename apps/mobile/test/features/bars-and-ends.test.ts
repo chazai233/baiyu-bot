@@ -28,9 +28,13 @@ test("the dock's height redraws only what is drawn from it, never the whole conv
   expect(chat).not.toContain("setComposerHeight");
   expect(chat).toContain("const [dock] = useState(createDockHeight);");
   expect(chat).toMatch(/boxHeight\.set\(height\);[\s\S]{0,200}dock\.set\(height\);\s*watchList\(\);/);
-  // Read where it is drawn: the keyboard's gesture area, an empty conversation's greeting, the skeleton.
+  // Read where it is drawn: the keyboard's gesture area, an empty conversation's greeting, the skeleton, and the anchor
+  // Android's snackbar keeps over (the dock itself keeps no copy of it in its state).
   expect(chat).toContain("<DockGestureArea dock={dock} lift={lift}>");
-  expect(chat.match(/<DockRoom dock=\{dock\}>/g)).toHaveLength(2);
+  expect(chat.match(/<DockRoom dock=\{dock\}>/g)).toHaveLength(3);
+  expect(chat).toContain(
+    "{(height) => <ToastAnchorInView height={Math.round(height)} ridesKeyboard keyboardLift={lift} />}",
+  );
   expect(chat).toContain(
     "const useDockHeight = (dock: DockHeight) => useSyncExternalStore(dock.subscribe, dock.get, dock.get);",
   );
@@ -44,7 +48,14 @@ test("above the conversation's end, the dock's height and the keyboard move noth
 
 test("a pushed screen's large title is the system's on iOS, over a scroll view that is the screen's first child", () => {
   const pushed = src("features/shared/PushedLargeTitle.tsx");
-  expect(pushed).toContain('Platform.OS === "ios" ? <SystemLargeTitle {...props} /> : <DrawnLargeTitle {...props} />');
+  // Android's bar has no large title: the bar's own title there, beside the back button, as every pushed screen's.
+  expect(pushed).toContain("return <SystemLargeTitle {...props} />;");
+  expect(pushed).not.toContain("DrawnLargeTitle");
+  // The back button is each system's own: Android's toolbar arrow (with its room before the title), never a view of
+  // ours in its place.
+  const nav = src("ui/navigation.tsx");
+  expect(nav).not.toContain("headerBackVisible: false");
+  expect(nav).not.toContain("headerLeft:");
   expect(pushed).toContain('contentInsetAdjustmentBehavior="automatic"');
   const header = src("features/shared/parts.tsx");
   expect(header).toContain("...(IOS ? { headerLargeTitleEnabled: largeTitle } : null),");
@@ -139,7 +150,9 @@ test('going to a message takes its place in the list\'s own rows, where the "Nov
 test('held where the list landed at its end (the "Novas" line, "Ver"), it follows again: no round button over nothing', () => {
   const chat = chatScreenSource();
   expect(chat).toContain('...aimAt(index, 0.5, "end") })?.then(releaseAtEnd);');
-  expect(chat).toMatch(/goingToLine\.current = false;\s*\/\/[^\n]*\n\s*releaseAtEnd\(\);\s*revealOpened\(\);/);
+  expect(chat).toMatch(
+    /goingToLine\.current = false;\s*if \(PERF_BENCH\) markChatOpening\("atLine"\);\s*\/\/[^\n]*\n\s*releaseAtEnd\(\);\s*revealOpened\(\);/,
+  );
 });
 
 test("no suggestion pills over the conversation", () => {
@@ -162,10 +175,21 @@ test("who is working is the conversation's last line, scrolling with it: above t
   expect(chat).toContain("const GLIDE = { animated: true } as const;");
   // Over the composer only while the conversation has nothing to end with.
   expect(chat).toContain("{member && !awayAsk && !waitingFirst && !showList ? (");
-  // The composer's edges and a turn's gap above it, only while the line says something (a return at rest too).
-  expect(chat).toContain(
-    "const lineInList = useMemo(() => ({ paddingHorizontal: DOCK_SIDE, paddingTop: rhythm.turn }), [rhythm.turn]);",
+  // People typing are always the line right above the composer, never in the agents' line at the conversation's end.
+  expect(chat).toContain("<LiveTypingLine typing={live.typing} meId={meId} threadId={threadId} />");
+  expect(chat).not.toContain("typing: live.typing");
+  // Someone stays a moment past their last frame, so a pause doesn't make the line blink.
+  expect(src("features/chat/screen/work-line.tsx")).toContain("Date.now() - TYPING_LINGER_MS");
+  expect(src("features/chat/live.ts")).toContain("typing.expire(Date.now() - TYPING_LINGER_MS)");
+  // The composer's edges and a turn's gap on both sides, only while the line says something (a return at rest too):
+  // under it the list's end air and the composer's box give way to that gap.
+  expect(chat).toMatch(
+    /const lineInList = useMemo\(\s*\(\) => \(\{\s*paddingHorizontal: DOCK_SIDE,\s*paddingTop: rhythm\.turn,\s*paddingBottom: 0,\s*marginBottom: rhythm\.turn - LIST_END_AIR - DOCK_TOP,\s*\}\),\s*\[rhythm\.turn\],\s*\);/,
   );
+  expect(chat).toContain("const DOCK_TOP = 6;");
+  const dock = src("features/chat/screen/ChatDock.tsx");
+  expect(dock).toContain("const BOX_TOP = 6;");
+  expect(dock).toContain("composer: { paddingHorizontal: DOCK_SIDE, paddingTop: BOX_TOP },");
   expect(chat).toContain("onOpen={openReturns} style={lineInList} />");
   expect(src("features/chat/LiveRows.tsx")).toContain("<View style={[styles.dock, style]}>");
   expect(src("features/chat/Returns.tsx")).toContain("<View style={[styles.dock, style]}>");

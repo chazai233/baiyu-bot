@@ -9,10 +9,18 @@ import {
 import { cantShow, cantShowLine, liveSubLine } from "@agenteschat/client/lib/agent-computer";
 import { managesAgent } from "@agenteschat/client/lib/audience";
 import { computerName, READY_FLASH_MS, WORKSPACE_COMPUTER_KIND } from "@agenteschat/client/lib/computer";
+import {
+  maintenanceDetails,
+  maintenanceLine,
+  maintenanceOf,
+  maintenanceShort,
+} from "@agenteschat/client/lib/computer-maintenance";
+import { helpingDevices, withHelping } from "@agenteschat/client/lib/devices";
 import { clockAt } from "@agenteschat/client/lib/format";
 import { agentGrammar } from "@agenteschat/client/lib/grammar";
 import { computerKind, isPaused } from "@agenteschat/client/lib/machines";
 import { can } from "@agenteschat/client/lib/permissions";
+import { isRightHand } from "@agenteschat/client/lib/right-hand";
 import { useSeat } from "@agenteschat/client/lib/seat-context";
 import { isPersonal } from "@agenteschat/client/lib/workspace-mode";
 import { Stack, useNavigation } from "expo-router";
@@ -24,12 +32,14 @@ import { ComputerPortrait } from "@/computer/ComputerPortrait";
 import { useOrg } from "@/providers/org";
 import { type IconName, LineIcon, Text, useToast } from "@/ui";
 import { BrowserCard } from "../browser/BrowserCard";
-import { HeaderPill } from "../chat/HeaderPill";
+import { HeaderPill, LEAD_AURA } from "../chat/HeaderPill";
+import { useDevices } from "../devices/queries";
 import { openSwitchComputer } from "../outages/OutageNotice";
 import { useMachineOutages } from "../outages/queries";
 import { AgentFace } from "../shared/Face";
 import { useColors, useDirectory, useMeId, useNow } from "../shared/hooks";
 import { agentLook } from "../shared/logic";
+import { ownsIn } from "../shared/owner";
 import { PushedHeader } from "../shared/parts";
 import { SheetHostProvider } from "../shared/SheetHost";
 import { AgentScreen } from "./AgentScreen";
@@ -127,9 +137,13 @@ function ComputerView({ agentId, onLeave }: { agentId: string; onLeave: (held: B
   const g = agentGrammar(agent?.name ?? "", name);
   const machine = view.machine;
   const computer = computerName(t, org?.name ?? "", machine, isPersonal(org));
-  // Who manages it (the server's `canManage`) or owns it moves it to another computer.
-  const manages = managesAgent(agent) || (Boolean(meId) && agent?.ownerUserId === meId);
+  // Who manages it (the server's `canManage`) or owns it (or holds the role that does, ADR 0085, addendum of
+  // 2026-11-21) moves it to another computer.
+  const manages = managesAgent(agent) || ownsIn(dir.memberById, meId, agent);
   const pickComputer = usePickComputer(agentId);
+  // Away, the computers that help take its new work (ADR 0233): said under the cover. Never the right hand's.
+  const devices = useDevices().data;
+  const helping = !agent || isRightHand(agent) ? [] : helpingDevices(devices, agent.ownerUserId, machine?.id ?? null);
   const person = (id: string) => dir.nameOf({ type: "person", id }) || t("channel.unknownPerson");
   // What leaving hands back: the agent's browser or screen in this person's hands.
   const mine = f?.handoff && controlledBy(f.handoff, f.userId) ? f.handoff : null;
@@ -159,18 +173,26 @@ function ComputerView({ agentId, onLeave }: { agentId: string; onLeave: (held: B
     />
   ) : null;
   // The native bar, as the conversation's: its back, the glass pill with the agent's face and sky, "Computador da
-  // Ada" and the line of what goes on; what the agent keeps running there (ADR 0176) as a bar button, its list in a
-  // sheet.
+  // Ada" and the line of what goes on (on Android Material 3's app bar title: the face, the name and its line, no
+  // container); what the agent keeps running there (ADR 0176) as a bar button, its list in a sheet.
+  // At work the face's aura stays inside the pill's curve (`LEAD_AURA`), as the conversation's pill's does.
   const title = t("agentComputer.title", g);
   const kept = useKeptRunningAction(agentId);
   const top = (line: string) => (
     <PushedHeader
       title={
         <HeaderPill
-          lead={<AgentFace agentId={agentId} size={32} framed={false} mode={f?.working ? "run" : "idle"} />}
+          lead={
+            <AgentFace
+              agentId={agentId}
+              size={32}
+              framed={false}
+              mode={f?.working ? "run" : "idle"}
+              auraSize={LEAD_AURA}
+            />
+          }
           title={title}
           subtitle={line || undefined}
-          color={agentLook(agent).color}
           working={Boolean(f?.working)}
           label={[title, line].filter(Boolean).join(", ")}
         />
@@ -239,12 +261,23 @@ function ComputerView({ agentId, onLeave }: { agentId: string; onLeave: (held: B
   } else if (stage === "offline" && machine) {
     const since = machine.lastSeenAt ? clockAt(i18n.language, machine.lastSeenAt) : null;
     const outage = outages.outages.find((o) => o.machineId === machine.id);
-    if (f.edition === "cloud") {
+    const away = maintenanceOf(machine);
+    if (away?.away) {
+      sub = maintenanceShort(t, away);
+      body = (
+        <Cover
+          art={<ComputerPortrait kind={WORKSPACE_COMPUTER_KIND} state="paused" size={96} />}
+          text={maintenanceLine(t, away)}
+          help={maintenanceDetails(t, i18n.language, away).join(" ")}
+        />
+      );
+    } else if (f.edition === "cloud") {
       sub = t("agentComputer.sub.notAnswering");
       body = (
         <Cover
           art={<ComputerPortrait kind={WORKSPACE_COMPUTER_KIND} state="offline" size={96} />}
           text={t("agentComputer.state.notAnsweringHelp")}
+          help={withHelping(t, undefined, helping)}
         />
       );
     } else {
@@ -256,7 +289,7 @@ function ComputerView({ agentId, onLeave }: { agentId: string; onLeave: (held: B
           <Cover
             art={<ComputerPortrait kind={computerKind(machine.os)} state="offline" size={96} />}
             text={t("agentComputer.state.offline", { computer })}
-            help={t("agentComputer.state.offlineHelpPlain", g)}
+            help={withHelping(t, t("agentComputer.state.offlineHelpPlain", g), helping)}
             action={
               offersSwitch(f, manages, Boolean(outage)) ? (
                 <DockText

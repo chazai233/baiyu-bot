@@ -40,18 +40,16 @@ test("the right hand is its own row, its DM's unread kept, never a row of Recent
   const { pin, rows: rest } = rightHandPin(rows, rightHandOf([theo, lodi]));
   expect(pin).toMatchObject({ kind: "dm", channelId: "d-a-lodi", unread: 2 });
   expect(recentRows(rest).map((r) => r.key)).toEqual(["d:d-a-theo"]);
-  // Even pinned (on the web), it holds no place on the strip: its field is right above.
-  const pins = { agents: [lodi.id, theo.id], channels: [], people: [] };
-  expect(pinnedRows(rest, agentStarters([theo]), pins).map((r) => r.key)).toEqual(["d:d-a-theo"]);
+  // Even a favorite (on the web), it holds no place on the strip: its field is right above.
+  const favorites = [`agent:${lodi.id}`, `agent:${theo.id}`];
+  expect(pinnedRows(rest, agentStarters([theo]), favorites).map((r) => r.key)).toEqual(["d:d-a-theo"]);
 });
 
 test("Conversas asks the right hand from its own field under the greeting, never one of Agentes' rows", () => {
   const src = (f: string) => readFileSync(new URL(`../../src/features/${f}`, import.meta.url), "utf8");
   const chats = src("chats/ChatsScreen.tsx");
-  // Its face wakes as Conversas arrives after the splash (once per launch).
-  expect(chats).toContain(
-    "<RightHandAsk row={pinned.pin} onStart={startDm} faceMode={wake.mode} faceStyle={wake.style} />",
-  );
+  // Its face wakes as Conversas arrives after the splash (once per launch), where it is: no hop.
+  expect(chats).toContain("<RightHandAsk row={pinned.pin} onStart={startDm} faceMode={wake.mode} />");
   expect(chats).toContain("after={ask}");
   expect(chats).not.toContain("kept: lead");
   expect(src("right-hand/Pin.tsx")).toContain('t("mobile.chat.messageTo", { name: row.with.name })');
@@ -234,16 +232,24 @@ test("on a hold for its first plan the phone's card leads with the plan row: whe
 
 test("its Computador row is always there: it opens the viewer's own place, or says why it has none", () => {
   const screen = readFileSync(new URL("../../src/features/right-hand/SettingsScreen.tsx", import.meta.url), "utf8");
-  expect(screen).toContain("      <Computer agentId={agent.id} />\n");
+  expect(screen).toContain("      <Computer agentId={agent.id} name={agent.name} />\n");
   expect(screen).toContain("const none = rightHandNoComputer(view.desktopQ.data?.reason, selfHosted(auth.data));");
   // With none there is nothing to open: no chevron, no press, and the reason under the row.
   expect(screen).toContain('<GroupedRow icon="laptop" label={t("agentComputer.button")} />');
-  expect(screen).toContain('t(none ?? "rightHand.computerYours")');
+  // Its place's line says whether the computer keeps it apart (`rightHandComputerLine`, from the computer's mode).
+  expect(screen).toContain("t(none ?? rightHandComputerLine(view.machine))");
   // On a self-hosted server with none, the line links to making this server the agents' computer.
   expect(screen).toContain('none === "rightHand.computerNoHomeServer" ? (');
   // No computer of the workspace's own: whoever may add one opens Dispositivos from the row.
-  expect(screen).toContain('const add = none === "rightHand.computerNoHome" && can(org, "pair_computers");');
+  expect(screen).toContain(
+    'const add = none === "rightHand.computerNoHome" && can(org, "pair_computers") && !place?.own;',
+  );
   expect(screen).toContain('onPress={() => router.push("/settings/devices")}');
+  // Where it works is picked as on the web (ADR 0175, amendment of 2026-12-02): the workspace's or one of theirs,
+  // and an offline one of theirs offers the workspace's as the way out.
+  expect(screen).toContain("const place = rightHandPlaceFacts(placeQ.data);");
+  expect(screen).toContain('label={t("rightHand.place.label", g)}');
+  expect(screen).toContain('label={t("rightHand.place.useWorkspace")}');
 });
 
 test("Configurações lists no section for it: its settings open from its own profile, on their screen", () => {

@@ -117,7 +117,7 @@ const KEPT: Record<string, string[]> = {
   // What a notification tells of, who caused it and the ids it points at: never its words.
   notifications: ["kind", "group_key", "actors.type", "actors.id", "source.userId"],
   push_devices: ["platform"],
-  usage_records: ["provider", "model", "billed_to"],
+  usage_records: ["provider", "model", "requested_model", "billed_to"],
   messages: ["mentioned_user_ids"],
   // The feed's `data` is returned whole: only the server's own code writes it, and never what anyone wrote.
   operator_events: ["type", "user_id", "data"],
@@ -133,6 +133,9 @@ const KEPT: Record<string, string[]> = {
   db_connections: ["label", "status", "last_error"],
   // A registered host and its look: only this API writes them, never a workspace (ADR 0194).
   hosts: ["host", "name", "accent"],
+  // A server process's own vitals: only the process writes them, from its role, its release, its snapshot's name and
+  // the patterns of its routes (as registered, ids left out).
+  server_processes: ["role", "version", "heap_snapshot_file", "routes.route"],
 };
 
 /** The places the proof is about: each holds a canary before any read, and after every column got one. */
@@ -286,6 +289,27 @@ beforeAll(async () => {
     .from(schema.agentRuns)
     .where(eq(schema.agentRuns.triggerMessageId, look));
   if (!run) throw new Error("no run for the first message");
+  // What the time per task reads beside the runs: the ask's kind as Jev read it, and the long work it stepped into.
+  await db.insert(schema.askKinds).values({ messageId: look, orgId, kind: "canary-kind words", p: 0.9 });
+  const [work] = await db
+    .insert(schema.agentWorks)
+    .values({
+      orgId,
+      agentId,
+      channelId,
+      anchorMessageId: look,
+      ownThread: true,
+      title: "canary-work title",
+      status: "live",
+      how: "agent",
+      lastUpdateAt: new Date(),
+      lastUpdateText: "canary-work update",
+    })
+    .returning({ id: schema.agentWorks.id });
+  await db
+    .update(schema.agentRuns)
+    .set({ workId: work?.id ?? null })
+    .where(eq(schema.agentRuns.id, run.id));
   // Content, read the one way the API gives it: its `content.viewed` is in the feed the reads return.
   expect((await as(TOKEN)(`/review/run/${run.id}?reason=a%20report&operator=someone`)).status).toBe(200);
 
@@ -420,6 +444,18 @@ beforeAll(async () => {
     content: "canary memory",
   });
   await db.insert(schema.hosts).values({ host: "app.northwind.example", name: "Northwind Studio", accent: "#7c3aed" });
+  await db.insert(schema.serverProcesses).values({
+    id: crypto.randomUUID(),
+    role: "all",
+    version: "test",
+    startedAt: new Date(),
+    seenAt: new Date(),
+    rssBytes: 1,
+    heapUsedBytes: 1,
+    heapTotalBytes: 1,
+    heapSnapshotAt: new Date(),
+    heapSnapshotFile: "heap-all.heapsnapshot",
+  });
   await db.insert(schema.auditLog).values({
     orgId,
     actorType: "agent",
@@ -929,6 +965,8 @@ beforeAll(async () => {
   const paths = [
     "/openapi.json",
     "/health",
+    "/vitals",
+    "/storage",
     "/orgs?limit=200",
     "/orgs?q=acme",
     "/events",
@@ -944,6 +982,11 @@ beforeAll(async () => {
     ...["brain", "model"].map((by) => `/analytics/run-timings?${hours}&by=${by}`),
     `/analytics/run-timings?${hours}&orgId=${orgId}&agentId=${agentId}`,
     ...["hour", "day"].map((bucket) => `/analytics/reply-times?${hours}&bucket=${bucket}`),
+    `/analytics/asks?${hours}&bucket=hour`,
+    `/analytics/asks?${hours}&orgId=${orgId}`,
+    `/analytics/stage-breakdown?${hours}`,
+    `/analytics/stage-breakdown?${hours}&orgId=${orgId}`,
+    `/cli-runs?${hours}`,
     `/analytics/ai-accounts?${days}`,
     "/ai-accounts?limit=200",
     "/claude-auth",
@@ -958,7 +1001,9 @@ beforeAll(async () => {
     "/email-jobs?to=canary%40example.com",
     "/email-jobs?to=canary.outbox.payload.to&limit=200",
     "/usage",
-    ...["agent", "day", "hour", "model", "provider", "payer"].map((by) => `/usage?orgId=${orgId}&groupBy=${by}`),
+    ...["agent", "day", "hour", "model", "provider", "payer", "purpose"].map(
+      (by) => `/usage?orgId=${orgId}&groupBy=${by}`,
+    ),
     `/usage?agentId=${agentId}`,
     ...orgs.flatMap((id) => [
       `/orgs/${id}`,
@@ -1055,6 +1100,7 @@ beforeAll(async () => {
     ["/analytics", 400],
     [`/analytics/run-timings?${days}`, 400],
     [`/analytics/reply-times?${days}`, 400],
+    [`/cli-runs?${days}`, 400],
     ["/nope", 404],
   ];
 });

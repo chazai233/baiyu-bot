@@ -14,6 +14,7 @@ import {
 import { channelQuery, insertChannelRef } from "../channel-refs";
 import { cx } from "../cx";
 import { composes, onScreenKeyboard } from "../device";
+import { searchEmoji } from "../emoji-data";
 import { EDGE_ROOM, placeOverSelection } from "../floating";
 import {
   applyFormat,
@@ -22,15 +23,19 @@ import {
   formatShortcut,
   formatShortcutHint,
   insertText,
+  pasteLink,
   type TextEdit,
 } from "../format";
 import { useScrollSides } from "../hooks/useScrollSides";
 import { Icon, type IconName } from "../icons/Icon";
 import { selectionRect } from "../selection-rect";
+import { dragsFiles, pastedFiles, transferFiles } from "../transfer";
+import { typeInto } from "../type-into";
 import { Button } from "./Button";
 import { type EmojiPickerLabels, EmojiPickerPopover, type PickerTab } from "./EmojiPicker";
-import { useAutoGrow, useLocked } from "./Field";
+import { useAutoGrow, useLocked, useStillDefaultText } from "./Field";
 import { modKey } from "./Kbd";
+import { Menu, MenuItem } from "./Menu";
 import { PixelStop } from "./PixelMarks";
 import { Spinner } from "./Skeleton";
 import { useVoiceRecorder, type VoiceNotice, type VoiceTake, voiceRecordingSupported } from "./voice-recorder";
@@ -117,8 +122,11 @@ export interface ComposerWorking {
 export interface ComposerVoice {
   /** Where this recording would go: when it changes, one under way is dropped. */
   scope: string;
-  /** Asked before the microphone opens: false stops there (the app says why). */
-  allowed?: () => Promise<boolean>;
+  /**
+   * Asked before the microphone opens: false stops there (the app says why). `"tap"`: the app asked the person first
+   * (a dialog), so a press held meanwhile records hands free instead of ending with its release.
+   */
+  allowed?: () => Promise<boolean | "tap">;
   onTake: (take: VoiceTake) => void;
   onNotice: (notice: VoiceNotice) => void;
   /** Each second it records, never while starting or paused: the others see "gravando áudio…". */
@@ -179,6 +187,8 @@ export interface ComposerProps {
   textareaRef?: React.Ref<HTMLTextAreaElement>;
   /** Esc in the box means something here (stopping an agent): a panel beside it doesn't close on it. */
   keepsEsc?: boolean;
+  /** The text box took the focus. */
+  onFocus?: () => void;
   /** "@" autocomplete (combobox pattern on the text box). */
   mentions?: ComposerMentions;
   /** "/" at the start of the box opens these commands (same combobox). */
@@ -225,6 +235,29 @@ export interface ComposerProps {
   agentBusy?: boolean;
   /** The microphone: absent, there is none. */
   voice?: ComposerVoice;
+  /**
+   * The round "+" at the start of the row: one menu for what can go in the message, each item named and told in a
+   * line (attach, emoji, call an agent, a command). Without it the row has no "+": the box still takes typed "@", ":"
+   * and "/", and files dropped or pasted.
+   */
+  add?: ComposerAddLabels;
+}
+
+/** The "+" and its menu's words. An item shows only where the box has what it does (`onFiles`, `emoji`, …). */
+export interface ComposerAddLabels {
+  /** The button's name ("Adicionar"). */
+  button: string;
+  /** Its hover tip, what is in the menu ("Anexar, emoji, agente ou comando"); the name when absent. */
+  tip?: string;
+  /** Under the attach item (named by `attachLabel`): "Do computador, ou arraste para cá". */
+  attachText?: string;
+  /** Under the emoji item (named by `emoji.button`): "Ou digite : e o nome". */
+  emojiText?: string;
+  /** With `mentions`: the item that puts an "@" at the caret ("Chamar um agente"), and its line. */
+  mention?: string;
+  mentionText?: string;
+  /** Under the commands item (named by `commands.listLabel`), shown while the box is empty: "Ou digite / no começo". */
+  commandsText?: string;
 }
 
 /**
@@ -237,7 +270,7 @@ const thumbnailSrc = (url: string | undefined) => (url?.startsWith("blob:") ? en
 /**
  * A file in the composer, as a tile beside the others: an image shows its
  * thumbnail (`preview`, a local object URL); the rest show the type, name and
- * `detail` (the size). A spinner while it uploads, remove.
+ * `detail` (the size). A spinner while it uploads, with a bar along its foot once the share sent is known, remove.
  */
 export function ComposerFile({
   name,
@@ -246,6 +279,7 @@ export function ComposerFile({
   detail,
   status,
   statusLabel,
+  progress,
   removeLabel,
   onRemove,
 }: {
@@ -258,6 +292,8 @@ export function ComposerFile({
   status: "uploading" | "done" | "failed";
   /** Read with the name ("enviando…", "não enviado"). */
   statusLabel?: string;
+  /** The share sent while it uploads, 0 to 1, when the app knows it. */
+  progress?: number;
   /** "Remover relatorio.pdf". */
   removeLabel: string;
   onRemove: () => void;
@@ -266,6 +302,20 @@ export function ComposerFile({
     <button type="button" className="ac-composer__file-remove" aria-label={removeLabel} onClick={onRemove}>
       <Icon name="close" size={14} />
     </button>
+  );
+  const pct =
+    status === "uploading" && progress !== undefined ? Math.round(Math.min(1, Math.max(0, progress)) * 100) : null;
+  const bar = pct !== null && (
+    <span
+      className="ac-composer__file-progress"
+      role="progressbar"
+      aria-label={statusLabel ?? name}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+    >
+      <span style={{ width: `${pct}%` }} />
+    </span>
   );
   const src = thumbnailSrc(preview);
   if (src) {
@@ -284,6 +334,7 @@ export function ComposerFile({
           </span>
         )}
         {statusLabel && <span className="ac-visually-hidden">{statusLabel}</span>}
+        {bar}
         {remove}
       </span>
     );
@@ -303,6 +354,7 @@ export function ComposerFile({
         </span>
         {(statusLabel || detail) && <span className="ac-composer__file-detail">{statusLabel ?? detail}</span>}
       </span>
+      {bar}
       {remove}
     </span>
   );
@@ -456,6 +508,20 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
   return { start: caret - query.length - 1, query };
 }
 
+/** How many emoji a ":name" lists. */
+const EMOJI_SUGGESTIONS = 8;
+
+/**
+ * ":nam" right before the caret, at the start or after a space (Slack, Discord): two letters at least, so a time
+ * ("10:30") or a "Nota:" never opens the list.
+ */
+export function emojiQuery(text: string, caret: number): { start: number; query: string } | null {
+  const m = text.slice(0, caret).match(/(^|\s):([a-z][a-z0-9_+-]{1,31})$/i);
+  if (!m) return null;
+  const query = m[2] ?? "";
+  return { start: caret - query.length - 1, query };
+}
+
 /**
  * The placeholder on one line, whatever the box's width (a phone, a task's side panel): the tip after its " · " goes
  * when all of it doesn't fit, and what's left ends in "…" (CSS) if even that doesn't. Measured, not guessed from the
@@ -492,8 +558,68 @@ function useOneLinePlaceholder(ref: RefObject<HTMLTextAreaElement | null>, place
 }
 
 /**
- * The chat message box, one row: attach and emoji, the text, the microphone and send (primary, icon only). The row
- * grows with the text, its buttons staying at the bottom. Formatting floats over selected text. Focus on the whole box.
+ * Whether the box's text stays on one line (`oneLine`, its border-box height) at `width` px: the box itself is laid out
+ * at that width and put back. A canvas can't stand in for it: it knows neither the app's font-size-adjust nor its font
+ * features, so it measured the words narrower than the box draws them.
+ */
+function oneLineAt(el: HTMLTextAreaElement, width: number, oneLine: number): boolean {
+  const { width: w, height: h, boxSizing: b } = el.style;
+  el.style.boxSizing = "border-box";
+  el.style.width = `${width}px`;
+  el.style.height = "auto";
+  const fits = el.scrollHeight + el.offsetHeight - el.clientHeight <= oneLine;
+  el.style.boxSizing = b;
+  el.style.width = w;
+  el.style.height = h;
+  return fits;
+}
+
+/**
+ * More than one line: the text takes the card's whole width and the tools a row of their own under it (`data-wide`).
+ * It goes back to one row only once the words fit beside the tools again, the box laid out at that narrower width, so
+ * a line near the edge never flips the box back and forth. The text that made it wide, and any that only adds to it,
+ * never sends it back: two answers that disagreed on one text would flip it on every render until React gave up.
+ */
+function useWideText(ref: RefObject<HTMLTextAreaElement | null>, value: string): boolean {
+  const [wide, setWide] = useState(false);
+  // The last text found not to fit beside the tools: added to (`fitText`'s `grows`), it can't fit either.
+  const tooLong = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const row = el?.closest<HTMLElement>(".ac-composer__row");
+    if (!el || !row || !value) {
+      tooLong.current = null;
+      setWide(false);
+      return;
+    }
+    if (value.includes("\n")) {
+      setWide(true);
+      return;
+    }
+    // A line's border-box height, with the same 2px of slack on both ways.
+    const oneLine = (Number.parseFloat(getComputedStyle(el).minHeight) || 0) + 2;
+    if (!wide) {
+      // Wrapped: taller than its one line.
+      if (el.offsetHeight > oneLine) {
+        tooLong.current = value;
+        setWide(true);
+      }
+      return;
+    }
+    if (tooLong.current !== null && value.startsWith(tooLong.current)) return;
+    // More than a line across the whole card can't be one beside the tools.
+    if (el.offsetHeight > oneLine) return;
+    const tools = [...row.querySelectorAll<HTMLElement>(":scope > .ac-composer__tools")];
+    if (oneLineAt(el, el.offsetWidth - tools.reduce((sum, t) => sum + t.offsetWidth, 0), oneLine)) setWide(false);
+    else tooLong.current = value;
+  }, [ref, value, wide]);
+  return wide;
+}
+
+/**
+ * The chat message box: a capsule with one row of round buttons, the "+" (its menu: attach, emoji, call an agent,
+ * commands), the text, the microphone and send (primary, icon only). Past one line the text takes the card's width and
+ * the buttons a band under it. Formatting floats over selected text. Focus on the whole box.
  */
 export function Composer({
   value,
@@ -509,6 +635,7 @@ export function Composer({
   className,
   textareaRef,
   keepsEsc,
+  onFocus,
   mentions,
   commands,
   links,
@@ -528,6 +655,7 @@ export function Composer({
   working,
   agentBusy,
   voice,
+  add,
 }: ComposerProps) {
   const locked = useLocked();
   const disabled = off || locked;
@@ -545,7 +673,7 @@ export function Composer({
   const { discard } = rec;
   const scope = voice?.scope;
   // biome-ignore lint/correctness/useExhaustiveDependencies: `scope` is why it runs
-  useEffect(() => () => discard(false), [scope, discard]);
+  useEffect(() => () => discard(), [scope, discard]);
   const box = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const bar = useRef<HTMLDivElement>(null);
@@ -555,20 +683,28 @@ export function Composer({
     setSelected((was) => (start === end ? null : was?.[0] === start && was[1] === end ? was : [start, end]));
   const listId = useId();
   useImperativeHandle(textareaRef, () => ref.current as HTMLTextAreaElement, []);
+  useStillDefaultText(ref);
   // The "@…" being typed, and the one the person closed with Esc.
   const [token, setToken] = useState<{ start: number; query: string } | null>(null);
   // `[[que` being typed (wiki links).
   const [linkToken, setLinkToken] = useState<{ start: number; query: string } | null>(null);
   // "#que" being typed (channels).
   const [channelToken, setChannelToken] = useState<{ start: number; query: string } | null>(null);
+  // ":nam" being typed (emoji by name).
+  const [emojiToken, setEmojiToken] = useState<{ start: number; query: string } | null>(null);
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
+  // The emoji picker, opened from the "+" menu and placed on the "+".
+  const [picking, setPicking] = useState(false);
+  // The menu closing after its emoji item leaves the focus in the picker (given back to the box, it would close it).
+  const toPicker = useRef(false);
   const caretAfter = useRef<number | null>(null);
   // A selection to restore after the text changes (formatting, an emoji).
   const selectAfter = useRef<[number, number] | null>(null);
 
   useAutoGrow(ref, value);
+  const wide = useWideText(ref, value);
   // Once the text is in: the caret after an inserted mention, or a selection put back.
   useLayoutEffect(() => {
     // The box emptied without a keystroke (the message went out, a draft was cleared): no list stays open over it.
@@ -576,6 +712,7 @@ export function Composer({
       setToken(null);
       setLinkToken(null);
       setChannelToken(null);
+      setEmojiToken(null);
     }
     const el = ref.current;
     if (!el) return;
@@ -590,6 +727,10 @@ export function Composer({
     }
   }, [value]);
 
+  /** Every change the box makes itself (a pick, a format, an emoji) goes through here, so ⌘Z undoes it. */
+  const put = (next: string) => {
+    if (!ref.current || !typeInto(ref.current, next)) onChange(next);
+  };
   /** Replaces the text and selection (formatting, emoji), keeping the focus in the box. */
   const edit = (next: TextEdit) => {
     const el = ref.current;
@@ -600,7 +741,7 @@ export function Composer({
       return;
     }
     selectAfter.current = [next.start, next.end];
-    onChange(next.value);
+    put(next.value);
   };
   const selection = () => {
     const el = ref.current;
@@ -614,8 +755,18 @@ export function Composer({
     const { start, end } = selection();
     edit(insertText(value, start, end, e));
   };
+  /** "Chamar um agente": an "@" at the caret (a space before it after a word), which opens the list as typing it does. */
+  const callAgent = () => {
+    const { start, end } = selection();
+    const before = value.slice(0, start);
+    const next = insertText(value, start, end, before && !/\s$/.test(before) ? " @" : "@");
+    ref.current?.focus();
+    edit(next);
+    // Where the browser can't type it in (the box set from here), the list opens all the same.
+    track(next.value, next.end);
+  };
   const files = (list: FileList | null | undefined) => Array.from(list ?? []);
-  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+  const hasFiles = (e: DragEvent) => dragsFiles(e.dataTransfer);
 
   // "/" commands: only while the box is just "/word" (no space yet).
   const slash = commands ? /^\/(\S*)$/.exec(value) : null;
@@ -635,6 +786,17 @@ export function Composer({
   const linkItems = links && linkToken && linkToken.start !== dismissed ? links.search(linkToken.query) : [];
   const channelItems =
     channels && channelToken && channelToken.start !== dismissed ? channels.search(channelToken.query) : [];
+  const emojiItems: ComposerSuggestion[] =
+    emoji && !disabled && emojiToken && emojiToken.start !== dismissed
+      ? searchEmoji(emojiToken.query.replace(/_/g, " "))
+          .slice(0, EMOJI_SUGGESTIONS)
+          .map((e) => ({
+            key: e.emoji,
+            insert: e.emoji,
+            label: `:${e.name.replace(/ /g, "_")}:`,
+            leading: <span className="ac-suggest__emoji">{e.emoji}</span>,
+          }))
+      : [];
   const items =
     slashItems.length > 0
       ? slashItems
@@ -642,10 +804,13 @@ export function Composer({
         ? linkItems
         : channelItems.length > 0
           ? channelItems
-          : mentionItems;
+          : emojiItems.length > 0
+            ? emojiItems
+            : mentionItems;
   const isSlash = slashItems.length > 0;
   const isLink = !isSlash && linkItems.length > 0;
   const isChannel = !isSlash && !isLink && channelItems.length > 0;
+  const isEmoji = !isSlash && !isLink && !isChannel && emojiItems.length > 0;
   const open = items.length > 0;
   const current = Math.min(active, Math.max(0, items.length - 1));
 
@@ -662,24 +827,32 @@ export function Composer({
       setChannelToken(nextChannel);
       setActive(0);
     }
-    if (!mentions) {
-      if (channels && dismissed !== null && dismissed !== -1 && nextChannel?.start !== dismissed) setDismissed(null);
-      return;
+    const nextEmoji = emoji ? emojiQuery(text, caret) : null;
+    if (emoji && (nextEmoji?.start !== emojiToken?.start || nextEmoji?.query !== emojiToken?.query)) {
+      setEmojiToken(nextEmoji);
+      setActive(0);
     }
-    const next = mentionQuery(text, caret);
-    if (next?.start !== token?.start || next?.query !== token?.query) {
+    const next = mentions ? mentionQuery(text, caret) : null;
+    if (mentions && (next?.start !== token?.start || next?.query !== token?.query)) {
       setToken(next);
       setActive(0);
     }
-    // A closed "@" or "#" list stays closed while its token is still being typed.
-    if (dismissed !== null && next?.start !== dismissed && nextChannel?.start !== dismissed) setDismissed(null);
+    // A closed "@", "#" or ":" list stays closed while its token is still being typed.
+    if (
+      dismissed !== null &&
+      dismissed !== -1 &&
+      next?.start !== dismissed &&
+      nextChannel?.start !== dismissed &&
+      nextEmoji?.start !== dismissed
+    )
+      setDismissed(null);
   };
 
   const pick = (item: ComposerSuggestion) => {
     if (isSlash) {
       const command = commands?.list.find((c) => c.key === item.key);
       caretAfter.current = item.insert.length;
-      onChange(item.insert);
+      put(item.insert);
       command?.onPick?.();
       return;
     }
@@ -689,7 +862,7 @@ export function Composer({
       const next = value.slice(0, linkToken.start) + inserted + value.slice(end).replace(/^\]\]\s?/, "");
       caretAfter.current = linkToken.start + inserted.length;
       setLinkToken(null);
-      onChange(next);
+      put(next);
       links?.onPick?.(item);
       return;
     }
@@ -697,8 +870,17 @@ export function Composer({
       const next = insertChannelRef(value, channelToken, item.insert);
       caretAfter.current = next.caret;
       setChannelToken(null);
-      onChange(next.text);
+      put(next.text);
       channels?.onPick?.(item);
+      return;
+    }
+    if (isEmoji && emojiToken) {
+      const end = emojiToken.start + 1 + emojiToken.query.length;
+      const rest = value.slice(end);
+      const inserted = /^\s/.test(rest) ? item.insert : `${item.insert} `;
+      caretAfter.current = emojiToken.start + inserted.length + (inserted === item.insert ? 1 : 0);
+      setEmojiToken(null);
+      put(value.slice(0, emojiToken.start) + inserted + rest);
       return;
     }
     if (!token) return;
@@ -707,7 +889,7 @@ export function Composer({
     const next = value.slice(0, token.start) + inserted + value.slice(caret).replace(/^ /, "");
     caretAfter.current = token.start + inserted.length;
     setToken(null);
-    onChange(next);
+    put(next);
     mentions?.onPick?.(item);
   };
 
@@ -749,7 +931,9 @@ export function Composer({
           ? (linkToken?.start ?? null)
           : isChannel
             ? (channelToken?.start ?? null)
-            : (token?.start ?? null),
+            : isEmoji
+              ? (emojiToken?.start ?? null)
+              : (token?.start ?? null),
     );
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -883,7 +1067,7 @@ export function Composer({
             size="sm"
             className="ac-composer__voice-trash"
             onClick={() => {
-              rec.discard(true);
+              rec.discard();
               ref.current?.focus();
             }}
           >
@@ -925,7 +1109,7 @@ export function Composer({
           icon="trash"
           className="ac-composer__voice-trash"
           aria-label={voice.labels.discard}
-          onClick={() => rec.discard(true)}
+          onClick={() => rec.discard()}
         />
       </div>
     );
@@ -953,6 +1137,7 @@ export function Composer({
       }}
       onFocus={(e) => {
         setInField(true);
+        onFocus?.();
         notePicked(e.currentTarget.selectionStart ?? 0, e.currentTarget.selectionEnd ?? 0);
       }}
       // To the formatting bar (the Tab key): the selection is still what it formats.
@@ -962,11 +1147,21 @@ export function Composer({
       }}
       onKeyDown={onKeyDown}
       onPaste={(e) => {
-        const pasted = files(e.clipboardData?.files);
-        if (!onFiles || pasted.length === 0) return;
+        const pasted = onFiles ? pastedFiles(e.clipboardData) : [];
+        if (onFiles && pasted.length > 0) {
+          e.preventDefault();
+          onFiles(pasted);
+          return;
+        }
+        if (!format) return;
+        const { start, end } = selection();
+        const linked = pasteLink(value, start, end, e.clipboardData?.getData("text/plain") ?? "");
+        if (!linked) return;
         e.preventDefault();
-        onFiles(pasted);
+        caretAfter.current = linked.start;
+        put(linked.value);
       }}
+      // A box with only the ":" list keeps its textbox role: that list is a shortcut beside the emoji button.
       {...(mentions || commands || links || channels
         ? {
             role: "combobox",
@@ -987,6 +1182,88 @@ export function Composer({
       ? `${sendText} ↵`
       : undefined;
 
+  // The "+" menu's items: each only where the box does what it says.
+  const canAttach = Boolean(attachLabel && (onAttach || onFiles));
+  const canCall = Boolean(mentions && add?.mention);
+  // A command starts the message: offered while the box is empty, where a "/" opens their list.
+  const canCommand = Boolean(commands && commands.list.length > 0 && !value);
+  const addMenu = add && (canAttach || emoji || canCall || canCommand) && (
+    <span className="ac-composer__add">
+      <Menu
+        side="top"
+        align="start"
+        label={add.button}
+        // Back to the text box, unless the emoji item opened the picker, which has the focus.
+        onClosed={() => {
+          if (!toPicker.current) ref.current?.focus();
+          toPicker.current = false;
+        }}
+        trigger={
+          <Button
+            variant="ghost"
+            iconOnly
+            size="sm"
+            icon="plus"
+            className="ac-composer__plus"
+            aria-label={add.button}
+            title={add.tip ?? add.button}
+            disabled={disabled}
+          />
+        }
+      >
+        {canAttach && (
+          <MenuItem
+            icon="attach"
+            description={add.attachText}
+            onSelect={onAttach ?? (() => fileInput.current?.click())}
+          >
+            {attachLabel}
+          </MenuItem>
+        )}
+        {emoji && (
+          <MenuItem
+            icon="smile"
+            description={add.emojiText}
+            onSelect={() => {
+              toPicker.current = true;
+              setPicking(true);
+            }}
+          >
+            {emoji.button}
+          </MenuItem>
+        )}
+        {canCall && (
+          <MenuItem icon="at" description={add?.mentionText} onSelect={callAgent}>
+            {add?.mention}
+          </MenuItem>
+        )}
+        {canCommand && (
+          <MenuItem icon="bolt" description={add.commandsText} onSelect={() => edit(insertText(value, 0, 0, "/"))}>
+            {commands?.listLabel}
+          </MenuItem>
+        )}
+      </Menu>
+      {emoji && picking && !disabled && (
+        <EmojiPickerPopover
+          open
+          onOpenChange={setPicking}
+          labels={emoji}
+          onPick={insertEmoji}
+          tabs={pickerTabs}
+          tabLabels={pickerLabels}
+          align="start"
+          // Back to the text box (the caret after the emoji), not to the "+".
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            ref.current?.focus();
+          }}
+          // Placed on the "+", which opened it through its menu.
+          trigger={<span className="ac-composer__anchor" aria-hidden="true" />}
+        />
+      )}
+    </span>
+  );
+
   return (
     <RPopover.Root
       open={open}
@@ -995,10 +1272,11 @@ export function Composer({
       }}
     >
       <RPopover.Anchor asChild>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: files dropped anywhere on the card (the attach button is the accessible way), and its empty room is part of the text box, as a mouse sees it */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: files dropped anywhere on the card (the "+" menu's attach item is the accessible way), and its empty room is part of the text box, as a mouse sees it */}
         <div
           ref={box}
           className={cx("ac-composer", className)}
+          data-wide={wide || undefined}
           data-disabled={disabled || undefined}
           data-dragging={dragging || undefined}
           data-voice={recording ? rec.phase : undefined}
@@ -1030,10 +1308,11 @@ export function Composer({
             onFiles
               ? (e) => {
                   setDragging(false);
-                  const dropped = files(e.dataTransfer?.files);
-                  if (dropped.length === 0 || disabled) return;
+                  if (!hasFiles(e)) return;
+                  // Taken even when it can't be used: left alone, the browser opens the file in place of the app.
                   e.preventDefault();
-                  onFiles(dropped);
+                  const dropped = transferFiles(e.dataTransfer);
+                  if (dropped.length > 0 && !disabled) onFiles(dropped);
                 }
               : undefined
           }
@@ -1053,17 +1332,7 @@ export function Composer({
           )}
           <div className="ac-composer__row">
             <div className="ac-composer__tools">
-              {attachLabel && (
-                <Button
-                  variant="ghost"
-                  iconOnly
-                  size="sm"
-                  icon="attach"
-                  aria-label={attachLabel}
-                  onClick={onAttach ?? (onFiles ? () => fileInput.current?.click() : undefined)}
-                  disabled={(!onAttach && !onFiles) || disabled}
-                />
-              )}
+              {addMenu}
               {onFiles && !onAttach && (
                 <input
                   ref={fileInput}
@@ -1077,21 +1346,6 @@ export function Composer({
                     e.target.value = "";
                     if (picked.length > 0) onFiles(picked);
                   }}
-                />
-              )}
-              {emoji && !disabled && (
-                <EmojiPickerPopover
-                  labels={emoji}
-                  onPick={insertEmoji}
-                  tabs={pickerTabs}
-                  tabLabels={pickerLabels}
-                  align="start"
-                  // Back to the text box (the caret after the emoji), not to the button.
-                  onCloseAutoFocus={(e) => {
-                    e.preventDefault();
-                    ref.current?.focus();
-                  }}
-                  trigger={<Button variant="ghost" iconOnly size="sm" icon="smile" aria-label={emoji.button} />}
                 />
               )}
             </div>
@@ -1174,7 +1428,7 @@ export function Composer({
           </div>
         </div>
       </RPopover.Anchor>
-      {(mentions || commands || links || channels) && (
+      {(mentions || commands || links || channels || emoji) && (
         <RPopover.Portal>
           <RPopover.Content
             className={cx("ac-menu ac-suggest", isSlash && "ac-suggest--commands")}
@@ -1199,7 +1453,9 @@ export function Composer({
                     ? (links?.listLabel ?? "")
                     : isChannel
                       ? (channels?.listLabel ?? "")
-                      : (mentions?.listLabel ?? "")
+                      : isEmoji
+                        ? (emoji?.dialog ?? "")
+                        : (mentions?.listLabel ?? "")
               }
             >
               {items.map((item, i) => {

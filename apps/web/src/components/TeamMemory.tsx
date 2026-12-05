@@ -54,7 +54,7 @@ export function TeamMemoryCard() {
       ) : items.length === 0 ? (
         <p className="small muted">{t("teamMemory.empty")}</p>
       ) : (
-        <ul className="list-col">
+        <ul className="agp-list">
           {items.map((m) => (
             <li key={m.id} className="agp-mem">
               {draft?.id === m.id ? (
@@ -94,16 +94,7 @@ export function TeamMemoryCard() {
                       <Button variant="link" onClick={() => setDraft({ id: m.id, text: m.text })}>
                         {t("agentPage.memory.edit")}
                       </Button>
-                      <Button
-                        variant="link"
-                        disabled={act.isPending}
-                        onClick={() =>
-                          act.mutate(
-                            { type: "archive", id: m.id, archived: true },
-                            { onSuccess: () => toast.show(t("teamMemory.removed")) },
-                          )
-                        }
-                      >
+                      <Button variant="link" onClick={() => act.mutate({ type: "archive", id: m.id, archived: true })}>
                         {t("teamMemory.remove")}
                       </Button>
                     </>

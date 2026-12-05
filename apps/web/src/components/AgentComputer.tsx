@@ -1,5 +1,6 @@
 import type { Agent, ComputerTarget, Machine } from "@agenteschat/client";
 import { useAgents, useComputer, useComputerSetup, useMachines, useSetComputerTarget } from "@agenteschat/client";
+import { ownsAgentAs } from "@agenteschat/client/lib/agent-owner";
 import {
   type NoComputer,
   noComputerChoice,
@@ -9,16 +10,19 @@ import {
   setupView,
   WORKSPACE_COMPUTER_KIND,
 } from "@agenteschat/client/lib/computer";
+import { maintenanceOf } from "@agenteschat/client/lib/computer-maintenance";
 import { errorText } from "@agenteschat/client/lib/errors";
 import { agentGrammar } from "@agenteschat/client/lib/grammar";
 import {
   computerKind,
   computerState,
+  computerStateText,
   folderName,
   foldersOfAgent,
   machineTitle,
 } from "@agenteschat/client/lib/machines";
 import { can } from "@agenteschat/client/lib/permissions";
+import { isRightHand } from "@agenteschat/client/lib/right-hand";
 import { modeKey } from "@agenteschat/client/lib/workspace-mode";
 import {
   Card,
@@ -39,6 +43,7 @@ import { MachineChip } from "@/components/machine-bits";
 import { useOrg } from "@/components/org-context";
 import { ReconnectThisMacButton, useIsThisMac } from "@/components/ThisMac";
 import { SetupProgress } from "@/components/WorkspaceComputer";
+import { useMyRoleIds } from "@/hooks/useMyRoleIds";
 import { useToast } from "@/lib/toast";
 
 /**
@@ -51,7 +56,9 @@ function MachineTargetView({ target }: { target: Extract<ComputerTarget, { kind:
   // In agentes for Mac, offline on this very Mac: reconnect from here (ADR 0036).
   const here = useIsThisMac(org.id, target.machineId);
   // The workspace's own computer: nobody connected it, nobody turns it on or off.
-  const managed = useMachines(org.id).data?.find((m) => m.id === target.machineId)?.kind === "managed";
+  const row = useMachines(org.id).data?.find((m) => m.id === target.machineId);
+  const managed = row?.kind === "managed";
+  const away = maintenanceOf(row);
   return (
     <span className="stack-4" style={{ gap: 4 }}>
       <span className="row" style={{ gap: 8, alignItems: "center" }}>
@@ -61,9 +68,9 @@ function MachineTargetView({ target }: { target: Extract<ComputerTarget, { kind:
             {managed ? t("computerSetup.managedHint") : t("computer.machineHint")}
           </InfoHint>
         </span>
-        <MachineChip online={target.online} />
+        <MachineChip online={target.online} maintenance={away} />
       </span>
-      {!managed && !target.online && (
+      {!managed && !target.online && !away?.away && (
         <span className="small muted">{here ? t("machines.thisMac.offline") : t("computer.machineOffline")}</span>
       )}
       {!target.online && here && (
@@ -277,6 +284,7 @@ function AgentComputerRow({
 }) {
   const { t } = useTranslation();
   const { org, me } = useOrg();
+  const myRoleIds = useMyRoleIds();
   const toast = useToast();
   const setTarget = useSetComputerTarget(org.id);
   const machines = noComputer.pending ? all.filter((m) => m.kind !== "managed") : all;
@@ -284,7 +292,8 @@ function AgentComputerRow({
   const value = current?.id ?? NO_COMPUTER;
   const none = noComputer.choice(value === NO_COMPUTER);
   const choices = machines.filter((m) => admin || m.pairedBy?.id === me.user.id || m.id === value);
-  const canPick = (admin || agent.ownerUserId === me.user.id) && choices.length > 0;
+  // Each person picks where their own right hand works on its page (ADR 0175): its row here only says which.
+  const canPick = !isRightHand(agent) && (admin || ownsAgentAs(agent, me.user.id, myRoleIds)) && choices.length > 0;
   const iconOf = (id: string) =>
     id === NO_COMPUTER && none ? (
       <NoComputerIcon choice={none} />
@@ -310,7 +319,7 @@ function AgentComputerRow({
     ...choices.map((m) => ({
       value: m.id,
       label: machineTitle(m, host),
-      description: t(`computers.agents.state.${computerState(m)}`),
+      description: computerStateText(t, m),
     })),
   ].map((o) => ({ ...o, leading: iconOf(o.value) }));
   return (

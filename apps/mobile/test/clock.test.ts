@@ -86,3 +86,40 @@ test("this fork's faces are pictures: decoded at the size shown on Android, and 
   expect(src).toContain('const DECODE = Platform.OS === "android" ? ({ resizeMethod: "resize" } as const) : {};');
   expect(src).toContain('export { agentFrame } from "./frame";');
 });
+
+test("living faces wait for the launch; a sticker's frames reach its canvas with no render of its own", () => {
+  const live = readFileSync(join(import.meta.dir, "../src/agent/live.tsx"), "utf8");
+  expect(live).toContain("const FACES_WAKE_MS = 1500;");
+  expect(live).toMatch(/afterLaunch\(\(\) => \{\s*setTimeout\(\(\) => \{\s*facesAwake = true;/);
+  // A sticker's frames go the same way, at its own rate.
+  const sticker = readFileSync(join(import.meta.dir, "../src/agent/StickerCanvas.tsx"), "utf8");
+  expect(sticker).not.toContain("useFrameTime");
+  expect(sticker).toContain("<Picture picture={playing ? frame : still} />");
+  expect(sticker).toContain("const stepOf = (now: number) => Math.floor(now * STICKER_FPS) / STICKER_FPS;");
+  expect(sticker).toContain("let step = firstStep.current;");
+});
+
+test("whether living things hold still is told at once and on each change, listened to or not", () => {
+  const f = fakeTimers();
+  const clock = createFrameClock(25, f.timers);
+  const seen: boolean[] = [];
+  const off = clock.watchStill((still) => seen.push(still));
+  expect(seen).toEqual([false]);
+  const scrolling = clock.hold();
+  const sliding = clock.hold();
+  scrolling();
+  sliding();
+  clock.setPaused(true);
+  clock.setPaused(true);
+  clock.setPaused(false);
+  expect(seen).toEqual([false, true, false, true, false]);
+  // No frame listener: the frames never ran, and holding still was told all the same.
+  expect(f.count).toBe(0);
+  off();
+  clock.hold();
+  expect(seen).toHaveLength(5);
+  // The UI thread's mirror of it, read by the orbit's clock on each frame.
+  const live = readFileSync(join(import.meta.dir, "../src/agent/live.tsx"), "utf8");
+  expect(live).toContain("export const livingStill = makeMutable(false);");
+  expect(live).toContain("if (livingStill.value !== still) livingStill.value = still;");
+});

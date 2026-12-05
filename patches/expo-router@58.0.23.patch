@@ -1,0 +1,54 @@
+diff --git a/build/react-navigation/native-stack/views/NativeStackView.native.js b/build/react-navigation/native-stack/views/NativeStackView.native.js
+index 8de3043..11d6e5a 100644
+--- a/build/react-navigation/native-stack/views/NativeStackView.native.js
++++ b/build/react-navigation/native-stack/views/NativeStackView.native.js
+@@ -95,7 +95,9 @@ function _interop_require_wildcard(obj, nodeInterop) {
+     }
+     return newObj;
+ }
+-const ANDROID_DEFAULT_HEADER_HEIGHT = 56;
++// agentes: the app's Android toolbar is Material 3's 64dp small app bar, so the first frame's header height and the
++// out-of-order fix below (a height without the status bar gets it added) both start from 64.
++const ANDROID_DEFAULT_HEADER_HEIGHT = 64;
+ const useNativeDriver = _reactnative().Platform.OS !== 'web';
+ const SceneView = ({ index, focused, route, descriptor, previousDescriptor, nextDescriptor, isPresentationModal, isPreloaded, isRemovalPrevented, onWillDisappear, onWillAppear, onAppear, onDisappear, onDismissed, onHeaderBackButtonClicked, onNativeDismissCancelled, onGestureCancel, onSheetDetentChanged })=>{
+     const { navigation, options, render } = descriptor;
+diff --git a/ios/LinkPreview/LinkPreviewNativeView.swift b/ios/LinkPreview/LinkPreviewNativeView.swift
+index 1b7d9be..447efe9 100644
+--- a/ios/LinkPreview/LinkPreviewNativeView.swift
++++ b/ios/LinkPreview/LinkPreviewNativeView.swift
+@@ -113,6 +113,11 @@ class NativeLinkPreviewView: RouterViewWithLogger, UIContextMenuInteractionDeleg
+     _ interaction: UIContextMenuInteraction,
+     configurationForMenuAtLocation location: CGPoint
+   ) -> UIContextMenuConfiguration? {
++    // agentes: a press that lands on a control with a hold of its own (hold to approve, inside a message) opens no
++    // menu and keeps its touch. The menu starts before such a hold ends and cancelled it, so it could never finish.
++    if startsOnOwnHold(interaction, at: location) {
++      return nil
++    }
+     cancelReactNativeTouches()
+     linkPreviewNativeNavigation.beginInteraction()
+     onWillPreviewOpen()
+@@ -194,6 +199,22 @@ class NativeLinkPreviewView: RouterViewWithLogger, UIContextMenuInteractionDeleg
+     }
+   }
+ 
++  // agentes: the touched view or one above it, up to the view the menu is on, marked "own-hold" (React Native's
++  // `testID`, the view's accessibilityIdentifier on iOS).
++  private func startsOnOwnHold(_ interaction: UIContextMenuInteraction, at location: CGPoint) -> Bool {
++    guard let host = interaction.view else {
++      return false
++    }
++    var view = host.hitTest(location, with: nil)
++    while let current = view, current !== host {
++      if current.accessibilityIdentifier == "own-hold" {
++        return true
++      }
++      view = current.superview
++    }
++    return false
++  }
++
+   // A press released before the menu fully presents is still recognized as a tap by
+   // react-native, so cancel in-flight touches on the nearest surface when the interaction
+   // starts. Unlike rnscreens_cancelTouches, `reset` is omitted deliberately: the press is

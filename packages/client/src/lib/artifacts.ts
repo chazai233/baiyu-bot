@@ -35,6 +35,10 @@ export const KIND_ICON = {
 
 export const isArtifactKind = (v: unknown): v is ArtifactKind => ARTIFACT_KINDS.includes(v as ArtifactKind);
 
+/** What lives in its conversation as a card, never a file's tile (ADR 0113): its height is what it holds. */
+export const isCardKind = (v: unknown): v is "block" | "poll" | "choices" =>
+  v === "block" || v === "poll" || v === "choices";
+
 /**
  * The whole text a viewer's "Copiar texto" takes: a document's Markdown, an HTML page's source, a diagram's Mermaid,
  * a text file's text (code, JSON, Markdown, HTML…, as the server sends it for a file small enough to show). None for
@@ -46,6 +50,17 @@ export function artifactText(content: ArtifactContent): string | undefined {
   if (content.kind === "diagram") return content.mermaid;
   return content.kind === "file" ? content.text : undefined;
 }
+
+/**
+ * Files a message shows before "+ N files", which opens the viewer on the rest: a message that carries dozens (a
+ * person's batch of photos, an older reply) stays readable and loads only these. The web and the phone share it.
+ */
+export const MESSAGE_FILES_SHOWN = 5;
+/** On the phone videos run the message's full width and two fill the screen: past three, two show. */
+export const MESSAGE_VIDEOS_SHOWN = 2;
+
+/** How many of `count` files show: all of them up to one past `max` ("+ 1" would only take the last one's place). */
+export const filesShown = (count: number, max = MESSAGE_FILES_SHOWN) => (count > max + 1 ? max : count);
 
 /**
  * `message.meta.artifacts` entries we can show: each file once, at its newest version (where it first came). A live

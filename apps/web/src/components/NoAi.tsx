@@ -1,11 +1,13 @@
 import type { Message } from "@agenteschat/client";
 import { useAiStatus, useAuthConfig, useMessages, useThreadMessages } from "@agenteschat/client";
+import { ownsAgentAs, ownsAgentMe } from "@agenteschat/client/lib/agent-owner";
 import { type FoundKey, withoutApiKeys } from "@agenteschat/client/lib/api-key-text";
 import { managesAgent } from "@agenteschat/client/lib/audience";
 import type { BillingHold } from "@agenteschat/client/lib/billing";
 import { FIX_BRAIN_SCREEN, failedRunFix } from "@agenteschat/client/lib/errors";
 import { agentGrammar } from "@agenteschat/client/lib/grammar";
 import {
+  agentPlan,
   aiStateOf,
   keptCardState,
   mayConnectAi,
@@ -13,6 +15,7 @@ import {
   type NoAiCard as NoAiCardMeta,
   noAiCardOf,
   noAiLineKey,
+  noAiLockedLine,
   noAiStatusKey,
   opensByItself,
   planLineFix,
@@ -30,21 +33,25 @@ import { modeKey } from "@agenteschat/client/lib/workspace-mode";
 import { Button, Chip, Dialog, DialogFooter, EventPill, EventPillAction, Icon, InfoHint } from "@agenteschat/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { usePlanHold } from "@/components/ai/ConnectAiSteps";
+import { useOpenAgentPanel } from "@/components/agent-panel-context";
+import { usePlanHold } from "@/components/ai/plan-hold";
 import { useOpenBilling } from "@/components/BillingLinkButton";
-import { type ConnectAiRequest, useConnectAi } from "@/components/ConnectAi";
+import { type ConnectAiRequest, useConnectAi } from "@/components/connect-ai-context";
 import { useOrg } from "@/components/org-context";
 import { RequestDone, RequestNote, RequestOpen } from "@/components/RequestCard";
 import { TeamTemplatesDialog } from "@/components/TeamPlan";
-import { VaultNewDialog } from "@/components/vault/VaultNewDialog";
 import { useDirectory } from "@/hooks/useDirectory";
 import { usePaidReturn } from "@/lib/paid-return";
 import { STORAGE_KEYS, sessionStore } from "@/lib/storage";
 import { useToast } from "@/lib/toast";
 import { useChannelEvents } from "@/realtime/context";
 import "./no-ai.css";
+import { lazyDialog } from "@/lib/lazy-dialog";
+
+// The vault's form comes when a key is kept there: this card shows under messages, on the Home's first steps too.
+const VaultNewDialog = lazyDialog(() => import("@/components/vault/VaultNewDialog").then((m) => m.VaultNewDialog));
 
 /*
  * No AI connected (ADR 0061), wherever it shows: above the composer, the agent's card in the
@@ -53,7 +60,9 @@ import "./no-ai.css";
 
 /**
  * Above the composer: this DM's agent has no AI, or (anywhere with agents) the organization has none, its ⓘ saying
- * it can also be asked for in the chat. Everyone sees it; the dialog says what each person may connect.
+ * it can also be asked for in the chat. Everyone sees it; the dialog says what each person may connect. The DM's agent
+ * alone with no AI: its own "Quem pensa", in the panel beside the conversation, on its account list ("Adicionar conta" at
+ * its foot); with others of the person's agents waiting too, Connect, which signs in once for all of them.
  */
 export function NoAiBanner({ agentIds, dmAgentId }: { agentIds: string[]; dmAgentId?: string }) {
   const { t } = useTranslation();
@@ -61,6 +70,7 @@ export function NoAiBanner({ agentIds, dmAgentId }: { agentIds: string[]; dmAgen
   const dir = useDirectory(org.id);
   const status = useAiStatus(org.id);
   const connect = useConnectAi();
+  const openPanel = useOpenAgentPanel();
   const held = usePlanHold() !== null;
   // On a billing hold an AI comes after the plan: the agent's card and the hold's banner say so.
   if (!status.data || !connect || held) return null;
@@ -68,6 +78,11 @@ export function NoAiBanner({ agentIds, dmAgentId }: { agentIds: string[]; dmAgen
     if (aiStateOf(status.data, dmAgentId) !== "no_ai") return null;
     const agent = dir.agentById.get(dmAgentId);
     const name = agent?.name ?? t("channel.unknownAgent");
+    // The person's other agents with no AI, the right hand aside: one sign-in can serve them all.
+    const alone = !status.data.agents.some((a) => {
+      const other = a.agentId !== dmAgentId ? dir.agentById.get(a.agentId) : undefined;
+      return a.state === "no_ai" && ownsAgentMe(other, me.user.id) && !isRightHand(other);
+    });
     return (
       <div className="noai-banner ac-actline" role="status">
         <span className="noai-banner__text ac-iconline">
@@ -75,7 +90,14 @@ export function NoAiBanner({ agentIds, dmAgentId }: { agentIds: string[]; dmAgen
           <b>{t(noAiStatusKey(status.data, dmAgentId), agentGrammar(name))}</b>
         </span>
         {mayConnectAi(agent, me.user.id, org) && (
-          <Button size="sm" onClick={() => connect.open({ agentId: dmAgentId, chat: true })}>
+          <Button
+            size="sm"
+            onClick={() =>
+              openPanel && alone
+                ? openPanel(dmAgentId, "settings", "brain:switch")
+                : connect.open({ agentId: dmAgentId, chat: true })
+            }
+          >
             {t("noAi.action")}
           </Button>
         )}
@@ -87,7 +109,7 @@ export function NoAiBanner({ agentIds, dmAgentId }: { agentIds: string[]; dmAgen
   // The workspace has no AI at all: Connect for the whole team, whoever is in the channel (ADR 0160, "For the whole
   // team"). Only someone else's agent alone in it opens its own dialog, which says who connects it.
   const lone = agentIds.length === 1 ? dir.agentById.get(agentIds[0] ?? "") : undefined;
-  const theirs = lone !== undefined && lone.ownerUserId !== me.user.id && !isRightHand(lone);
+  const theirs = lone !== undefined && !ownsAgentMe(lone, me.user.id) && !isRightHand(lone);
   return (
     <div className="noai-banner ac-actline" role="status">
       <span className="noai-banner__text ac-iconline">
@@ -148,21 +170,25 @@ export function NoAiCard({ message }: { message: Message }) {
   const answering = answer === "answering";
   const state = aiStateOf(status.data, card.agentId);
   const ready = state !== undefined && state !== "no_ai" && answer !== "still_missing";
-  // The same people as "Continuar": who asked, the agent's owner or who manages it.
-  const mayAnswer = card.forUserId === me.user.id || agent?.ownerUserId === me.user.id || managesAgent(agent);
-  const owner = agent?.ownerUserId ? dir.memberById.get(agent.ownerUserId)?.name.split(" ")[0] : undefined;
+  // The same people as "Continuar": who asked, the agent's owner (or who holds its owner role, ADR 0085, addendum of
+  // 2026-11-21) or who manages it.
+  const mayAnswer =
+    card.forUserId === me.user.id ||
+    (!!agent && ownsAgentAs(agent, me.user.id, dir.rolesOf(me.user.id))) ||
+    managesAgent(agent);
   const title = answering
     ? t("noAi.card.answering", { name })
     : ready
       ? t("noAi.card.connected", { name })
       : answer === "still_missing"
         ? t("noAi.card.stillMissing", { name })
-        : t(noAiLineKey(card), agentGrammar(name));
+        : t(noAiLineKey(card), { ...agentGrammar(name), computer: card.computer });
   // Its agent has an AI now (or is answering): a decided request, one pill with "Answer now" in it.
   if (ready || answering || answer === "pending")
     return (
       <RequestDone
         done
+        morphKey={`noai:${message.id}`}
         label={title}
         action={
           connect && !answering && mayAnswer ? (
@@ -179,6 +205,7 @@ export function NoAiCard({ message }: { message: Message }) {
   return (
     <RequestOpen
       mine={mine}
+      morphKey={`noai:${message.id}`}
       icon="plug"
       label={title}
       action={
@@ -200,7 +227,9 @@ export function NoAiCard({ message }: { message: Message }) {
         ) : undefined
       }
       below={
-        connect && !mine ? <span>{owner ? t("noAi.locked", { name, owner }) : t("noAi.lockedAdmins")}</span> : undefined
+        connect && !mine ? (
+          <span>{agent ? noAiLockedLine(t, agent, dir.ownerName(agent)) : t("noAi.lockedAdmins")}</span>
+        ) : undefined
       }
     >
       {title}
@@ -232,7 +261,10 @@ function KeptCard({ message, card, hold }: { message: Message; card: NoAiCardMet
   const ai = aiStateOf(status.data, card.agentId);
   const state = keptCardState({ hold, paid, ready: ai !== undefined && ai !== "no_ai" });
   const answer = connect?.answered[message.id];
-  const mayAnswer = card.forUserId === me.user.id || agent?.ownerUserId === me.user.id || managesAgent(agent);
+  const mayAnswer =
+    card.forUserId === me.user.id ||
+    (!!agent && ownsAgentAs(agent, me.user.id, dir.rolesOf(me.user.id))) ||
+    managesAgent(agent);
   const replied = messages?.some(
     (m) => m.author.id === card.agentId && m.createdAt > message.createdAt && !noAiCardOf(m.meta),
   );
@@ -441,7 +473,7 @@ export function FailedRunFix({ code, agentId }: { code: string | undefined; agen
   const fix = failedRunFix(code, {
     keys: can(org, "manage_credentials") && !held,
     admin: managesAgent(agent),
-    owner: agent?.ownerUserId === me.user.id,
+    owner: ownsAgentMe(agent, me.user.id),
   });
   if (fix === "useKey" && connect)
     return (
@@ -480,6 +512,76 @@ export function NoAiChip({ agentId }: { agentId: string }) {
     <button type="button" className="noai-chip" onClick={() => connect.open({ agentId })}>
       {chip}
     </button>
+  );
+}
+
+/**
+ * The agents of `agentIds` whose own account is signed out or held by its provider (`signedOut` of their AI status), on
+ * an agent's page and on its computer's: it can't think, or another account thinks for it meanwhile. Whose account it
+ * is signs it in again from here, or appeals a hold; a held one's agent can be given another account.
+ */
+export function SignedOutLines({ agentIds }: { agentIds: readonly string[] }) {
+  const { t } = useTranslation();
+  const { org, me } = useOrg();
+  const dir = useDirectory(org.id);
+  const status = useAiStatus(org.id);
+  const connect = useConnectAi();
+  const rows = (status.data?.agents ?? []).filter((a) => a.signedOut && agentIds.includes(a.agentId));
+  if (rows.length === 0) return null;
+  return (
+    <>
+      {rows.map(({ agentId, signedOut }) => {
+        if (!signedOut) return null;
+        const agent = dir.agentById.get(agentId);
+        const words = { ...agentGrammar(agent?.name ?? t("channel.unknownAgent")), account: signedOut.label };
+        const plan = agentPlan(agent);
+        const mine = signedOut.ownerUserId === me.user.id;
+        const { hold } = signedOut;
+        if (hold)
+          return (
+            <div key={agentId} className="noai-banner ac-actline" role="status">
+              <span className="noai-banner__text ac-iconline">
+                <Icon name="alert" size={16} />
+                <b>
+                  {signedOut.via ? t("noAi.heldVia", { ...words, via: signedOut.via }) : t("noAi.heldAccount", words)}
+                </b>
+              </span>
+              <span className="ac-acts">
+                {mine && hold.appealUrl && (
+                  <Button asChild size="sm">
+                    <a href={hold.appealUrl} target="_blank" rel="noopener noreferrer">
+                      <Icon name="external" size={14} />
+                      {t("aiAccounts.held.appeal")}
+                    </a>
+                  </Button>
+                )}
+                {connect && mayConnectAi(agent, me.user.id, org) && (
+                  <Button size="sm" onClick={() => connect.open({ agentId, ...(plan ? { plan } : {}) })}>
+                    {t("noAi.heldSwitch")}
+                  </Button>
+                )}
+              </span>
+            </div>
+          );
+        return (
+          <div key={agentId} className="noai-banner ac-actline" role="status">
+            <span className="noai-banner__text ac-iconline">
+              <Icon name="plug" size={16} />
+              <b>
+                {signedOut.via
+                  ? t("noAi.signedOutVia", { ...words, via: signedOut.via })
+                  : t("noAi.signedOutAccount", words)}
+              </b>
+            </span>
+            {connect && mine && (
+              <Button size="sm" onClick={() => connect.open({ agentId, ...(plan ? { plan } : {}) })}>
+                {t("agentPage.work.brain.signInAgain")}
+              </Button>
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }
 
@@ -549,21 +651,23 @@ export function KeyGuardDialog({
         </DialogFooter>
       </Dialog>
       {vault && (
-        <VaultNewDialog
-          canManageTeam={can(org, "manage_credentials")}
-          scope="personal"
-          initial={{ keyName: vault.name, secret: vault.key }}
-          onClose={() => setVault(null)}
-          onCreated={(item) => {
-            setVault(null);
-            toast.show(
-              t("vault.new.saved"),
-              "success",
-              undefined,
-              t("keyGuard.saved", { name: item.keyName ?? item.title }),
-            );
-          }}
-        />
+        <Suspense fallback={null}>
+          <VaultNewDialog
+            canManageTeam={can(org, "manage_credentials")}
+            scope="personal"
+            initial={{ keyName: vault.name, secret: vault.key }}
+            onClose={() => setVault(null)}
+            onCreated={(item) => {
+              setVault(null);
+              toast.show(
+                t("vault.new.saved"),
+                "success",
+                undefined,
+                t("keyGuard.saved", { name: item.keyName ?? item.title }),
+              );
+            }}
+          />
+        </Suspense>
       )}
     </>
   );

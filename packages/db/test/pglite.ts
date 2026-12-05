@@ -10,7 +10,7 @@ import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { type Database, migrateInSteps, migrationsFolder } from "../src/client";
 import * as schema from "../src/schema";
-import { tracingLogger } from "../src/trace";
+import { tracingLogger, trackTransactions } from "../src/trace";
 
 /**
  * Fresh database with all migrations applied, for tests.
@@ -26,7 +26,7 @@ export async function createTestDatabase(): Promise<{ db: Database; close: () =>
   if (serverUrl) return createOnServer(serverUrl);
 
   const client = new PGlite({ extensions: { vector }, loadDataDir: await migratedTemplate() });
-  const db = drizzlePglite(client, { schema, casing: "snake_case", logger: tracingLogger });
+  const db = trackTransactions(drizzlePglite(client, { schema, casing: "snake_case", logger: tracingLogger }));
   return { db: db as unknown as Database, close: () => client.close(), pglite: client };
 }
 
@@ -51,7 +51,8 @@ async function loadTemplate(): Promise<Blob> {
   if (existsSync(file)) return new Blob([readFileSync(file)]);
 
   const client = new PGlite({ extensions: { vector } });
-  await migrateInSteps(drizzlePglite(client, { schema, casing: "snake_case" }), migrationsFolder);
+  const template = drizzlePglite(client, { schema, casing: "snake_case" });
+  await migrateInSteps(template, migrationsFolder);
   const dump = await client.dumpDataDir("none");
   await client.close();
   // Written beside its final name and moved there: a process starting meanwhile never reads half a file.
@@ -61,9 +62,13 @@ async function loadTemplate(): Promise<Blob> {
   return dump;
 }
 
-/** What the template depends on: every migration, their journal and the PGlite version this package pins. */
+/**
+ * What the template depends on: every migration, their journal, the PGlite version this package pins, and the month
+ * (its `messages` partitions are the month it was made in and the next two).
+ */
 function templateKey(): string {
   const hash = createHash("sha256");
+  hash.update(new Date().toISOString().slice(0, 7));
   const pins = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
@@ -87,6 +92,42 @@ export async function runMigration(db: Database, name: string) {
   for (const statement of statements) await db.execute(sql.raw(statement));
 }
 
+/** LISTEN/NOTIFY on a PGlite database, shaped as the Postgres pub/sub's notifier (`PgNotifier` in the adapters). */
+export function pgliteNotifier(pg: PGlite) {
+  return {
+    async listen(channel: string, onPayload: (payload: string) => void) {
+      const unsub = await pg.listen(channel, onPayload);
+      return async () => unsub();
+    },
+    async notify(channel: string, payload: string) {
+      await pg.query("select pg_notify($1, $2)", [channel, payload]);
+    },
+  };
+}
+
+/** The statements `read` sent to the database, each on one line. */
+export async function issuedBy(read: () => Promise<unknown>) {
+  const issued: string[] = [];
+  const logged = tracingLogger.logQuery;
+  tracingLogger.logQuery = (query?: string) => {
+    issued.push((query ?? "").replace(/\s+/g, " ").trim());
+    logged();
+  };
+  try {
+    await read();
+  } finally {
+    tracingLogger.logQuery = logged;
+  }
+  return issued;
+}
+
+/**
+ * A partial index's condition as the database prints it and a statement as it was sent, brought down to the same
+ * words: no casts, brackets or spaces, nor the alias `s` of the indexed rows. The planner reads rows through a partial
+ * index only when the statement holds the index's condition, so a test compares the two.
+ */
+export const conditionWords = (text: string) => text.replace(/::\w+|[()\s]|\bs\./g, "").toLowerCase();
+
 async function createOnServer(serverUrl: string) {
   const name = `agenteschat_test_${crypto.randomUUID().replaceAll("-", "")}`;
   const admin = postgres(serverUrl, { max: 1, onnotice: () => {} });
@@ -95,7 +136,7 @@ async function createOnServer(serverUrl: string) {
   const url = new URL(serverUrl);
   url.pathname = `/${name}`;
   const client = postgres(url.toString(), { max: 5, onnotice: () => {} });
-  const db = drizzlePostgres(client, { schema, casing: "snake_case", logger: tracingLogger });
+  const db = trackTransactions(drizzlePostgres(client, { schema, casing: "snake_case", logger: tracingLogger }));
   await migrateInSteps(db, migrationsFolder);
 
   return {

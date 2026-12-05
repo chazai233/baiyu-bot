@@ -1,3 +1,4 @@
+import { accountOnlyBrain } from "@agenteschat/providers/plans";
 import type { TFunction } from "i18next";
 import type {
   Agent,
@@ -9,7 +10,8 @@ import type {
   Model,
   PlanUsage,
 } from "../api/types";
-import { accountChoices, accountTitle, ownSignInReady } from "./ai-accounts";
+import { ownsAgentMe } from "./agent-owner";
+import { accountChoices, accountTitle, ownSignInReady, shownLabel } from "./ai-accounts";
 import { thinksWith } from "./brain";
 import { isClaudeAlias } from "./brain-advanced";
 import { namesComputers } from "./machines";
@@ -24,6 +26,7 @@ import {
   planSearchNames,
 } from "./no-ai";
 import {
+  antigravityLabel,
   type BrainModelChoice,
   brainModelChoice,
   brainModelChoices,
@@ -272,18 +275,21 @@ export function brainPickOptions(
           })),
         ];
       }
-      return keys.flatMap((a) =>
-        rows(
-          { kind, choice, machineId: a.machineId, accountId: a.id, account: a.label },
-          keys.length > 1 || names ? `${name} · ${a.label}` : name,
+      return keys.flatMap((a) => {
+        // An unnamed key reads by its end: its automatic "GLM Coding 2" tells nobody which key it is.
+        const key = a.named === false && a.keyHint ? t("aiAccounts.page.keyEnds", { hint: a.keyHint }) : shownLabel(a);
+        return rows(
+          { kind, choice, machineId: a.machineId, accountId: a.id, account: key },
+          keys.length > 1 || names ? `${name} · ${key}` : name,
           brainModelChoices(coding, []),
-        ),
-      );
+        );
+      });
     }
     if (on.length === 0) {
-      // Cursor (ADR 0114), OpenCode (ADR 0132), Grok (ADR 0142) and Gemini (ADR 0143) only where a computer runs
-      // them; Claude's and ChatGPT's plans say why they can't.
-      if (choice === "cursor" || choice === "zen" || choice === "grok" || choice === "gemini") return [];
+      // Cursor (ADR 0114), OpenCode (ADR 0132), Grok (ADR 0142), Gemini (ADR 0143) and Devin (ADR 0253) only where a
+      // computer runs them; Claude's and ChatGPT's plans say why they can't.
+      if (choice === "cursor" || choice === "zen" || choice === "grok" || choice === "gemini" || choice === "devin")
+        return [];
       return [
         {
           value: `none:${choice}`,
@@ -436,7 +442,10 @@ export function modelRows(
   const rows: Omit<ModelRow, "checked">[] = [
     { value: AUTO, label: t("brain.auto.label"), sub: t("brain.auto.hint") },
     // The model it runs stays a row when its list doesn't have it, as the web's picker keeps it: one row is checked.
-    ...(!chosen || isAuto(chosen) || models.some((m) => m.value === chosen) ? [] : [{ value: chosen, label: chosen }]),
+    // Gemini's by its name ("Gemini 4 Argon (High)"), never its slug.
+    ...(!chosen || isAuto(chosen) || models.some((m) => m.value === chosen)
+      ? []
+      : [{ value: chosen, label: view.brain === "antigravity" ? antigravityLabel(chosen) : chosen }]),
     ...models.map((m) => {
       // What each is for (Claude's own), sold as, or costs: the agent's page's line.
       const sub = brainModelLine(t, view.brain, plan, m, cursorSays);
@@ -561,8 +570,8 @@ export interface PickerModel {
   textOnly: boolean;
 }
 
-/** How full an account is: its tightest window's use, unknown as empty. */
-const usedOf = (u: PlanUsage | null) => Math.max(0, ...(u?.windows.map((w) => w.usedPercent) ?? []));
+/** How full an account is: its tightest window's use; unmeasured ranks behind measured accounts. */
+const usedOf = (u: PlanUsage | null) => (u ? Math.max(0, ...u.windows.map((w) => w.usedPercent)) : 101);
 
 /**
  * The picker's tiles (web and phone): the plans the agent's computer runs that it has an account for (its owner's, or
@@ -577,6 +586,8 @@ export function modelPickerTiles(
   api: [string, ModelChoice[]][],
   apiModel: string | null,
   models: readonly Model[],
+  /** The agent's computer's row of `GET …/ai-accounts`: its own sign-ins, as "Quem pensa" lists them. */
+  computer?: Parameters<typeof ownSignInReady>[1],
 ): PickerTile[] {
   const runs = (k: MachineAccountKind) => view.options.some((o) => o.kind === k && (o.available || view.brain === k));
   const byChoice = new Map<PlanChoice, PickerAccount[]>();
@@ -589,8 +600,11 @@ export function modelPickerTiles(
   for (const o of view.options) {
     if (o.kind === "model" || !runs(o.kind)) continue;
     const k = o.kind as MachineAccountKind;
+    if (accountOnlyBrain(k)) continue;
     const own = view.brain === k && view.account === null;
-    if (own || (view.ownSignIn && o.available))
+    // The computer's own sign-in only where its runner reported it signed in (`ownSignInReady`): a CLI being there, or
+    // coming with the first sign-in (the Antigravity CLI the runner brings), isn't a sign-in.
+    if (own || (o.available && ownSignInReady(view, computer, k)))
       add(planOfKind(k), {
         id: null,
         label: t("brain.picker.ownSignIn"),
@@ -603,7 +617,10 @@ export function modelPickerTiles(
     if (!accounts?.length) return [];
     const inUse = (a: PickerAccount) => view.brain !== "model" && (a.id ?? null) === (view.account ?? null);
     const sorted = [...accounts].sort(
-      (a, b) => Number(inUse(b)) - Number(inUse(a)) || usedOf(a.usage) - usedOf(b.usage),
+      (a, b) =>
+        Number(inUse(b)) - Number(inUse(a)) ||
+        usedOf(a.usage) - usedOf(b.usage) ||
+        Number(a.id === null) - Number(b.id === null),
     );
     return [
       {
@@ -755,9 +772,9 @@ export function modelPickerUndo(
 
 /** Whether the viewer changes this agent's AI and model in place: an admin or its owner, never for the team's right hand. */
 export function mayPickModel(
-  agent: Pick<Agent, "builtin" | "ownerUserId"> | undefined,
+  agent: (Pick<Agent, "builtin" | "ownerUserId"> & { owns?: boolean }) | undefined,
   meId: string | null | undefined,
   admin: boolean,
 ): boolean {
-  return Boolean(agent && !isRightHand(agent) && (admin || (meId && agent.ownerUserId === meId)));
+  return Boolean(agent && !isRightHand(agent) && (admin || ownsAgentMe(agent, meId)));
 }

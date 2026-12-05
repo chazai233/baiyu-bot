@@ -20,7 +20,7 @@
 /* Under this a panel is the whole screen, as a thread's is. */
 @media (min-width: 861px) {
   .thread-panel.dm-side--float {
-    width: min(360px, calc(100vw - 20px));
+    width: min(360px, calc(100vw - 16px));
   }
 }
 .dm-side__scroll {
@@ -83,9 +83,12 @@
   max-width: 100%;
   margin-top: 2px;
 }
-/* Its face's word under its face: the badge at work wears the face's blue (the kit gives it on faces only). */
-.dm-side__status .ac-presence[data-presence="working"] {
-  --presence: var(--agent);
+/* The sections under the head (`Sections`): laid out but unseen until each has its data, then shown together. */
+.dm-side__secs {
+  display: contents;
+}
+.dm-side__secs[data-pending] > * {
+  visibility: hidden;
 }
 .dm-side__sec {
   padding: 12px 16px 2px;

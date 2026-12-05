@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Platform, StyleSheet, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Glass, Icon, PixelOrbit, PressScale, padPastFold, SCREEN_X, Text, useFoldRoom, useTheme } from "@/ui";
+import { Glass, Icon, PressScale, padPastFold, SCREEN_X, Text, useFoldRoom, useTheme } from "@/ui";
 import { nameInk, workingEntries } from "../../chat/logic";
 import { Face } from "../../shared/Face";
 import { useDirectory, useOrgId } from "../../shared/hooks";
@@ -14,7 +14,6 @@ import { agentLook } from "../../shared/logic";
 import { MentionCount } from "../../shared/parts";
 import { useOpenFileTalk, useTalkMessages, useTalkRuns } from "./hooks";
 import { talkKindOf, talkLine } from "./logic";
-import { useTalkSheet } from "./store";
 
 /** The line's height, and the least room under it (over a phone with no home indicator). */
 export const TALK_LINE_H = 56;
@@ -36,15 +35,14 @@ export function useTalkLineRoom(): number {
 
 /**
  * The conversation under a live file (ADR 0199, the task's conversation row in glass), a picture, a video or a PDF
- * (ADR 0208): the faces of who took part, then what an agent is doing there now in its color with the pixel orbit
- * ("Atlas is making images…"), else the last message ("Atlas: Done, summed by status."), else "Talk about this
- * canvas"; how many, my mentions in red, and the chevron. A tap opens the conversation in its sheet over the file
+ * (ADR 0208): the faces of who took part, the agent at work there first in its aura (ADR 0084 §26), then what it is
+ * doing in its color ("Atlas is making images…"), else the last message ("Atlas: Done, summed by status."), else
+ * "Talk about this canvas"; how many, my mentions in red, and the chevron. A tap pushes the conversation over the file
  * (ADR 0208), the only way into it from the file. It floats over the file at the bottom (`floating`), sits in a bar of
- * the screen's own (`bare`: the picture viewer's, which keeps the home indicator's room) or closes the screen's
- * column; with the keyboard up it goes, and comes back when it goes down. While the sheet is up over the file the line
- * goes too, and in a column its place holds the sheet's room, so what the file shows ends above the sheet and the
- * person reaches all of it there. `onOpen`: what a tap does instead. Folded like a book, the line keeps to the half
- * past the fold rather than across it (ADR 0212); a bar it sits in keeps it there itself.
+ * the screen's own (`bare`: the picture viewer's, which keeps the home indicator's room) or closes the screen's column;
+ * with the keyboard up it goes, and comes back when it goes down. `onOpen`: what a tap does instead. Folded like a
+ * book, the line keeps to the half past the fold rather than across it (ADR 0212); a bar it sits in keeps it there
+ * itself.
  */
 export function FileTalkLine({
   file,
@@ -68,7 +66,6 @@ export function FileTalkLine({
   const runs = useTalkRuns(file?.id ?? "", talk);
   const { mentions } = useFileUnread(orgId, file?.id ?? "");
   const open = useOpenFileTalk(file);
-  const sheet = useTalkSheet(file?.id);
   const foldSide = useFoldRoom();
 
   const line = useMemo(() => {
@@ -82,13 +79,19 @@ export function FileTalkLine({
     });
   }, [runs, messages, talk?.count, dir, t]);
 
-  if (sheet) return floating || bare ? null : <View style={{ height: sheet.reserve, backgroundColor: c.bg }} />;
   if (keyboardUp) return null;
   const kind = talkKindOf(file);
   // Not known yet: the home indicator's room, where the line will be (a floating one waits unseen).
   if (!file || !kind) return floating || bare ? null : <View style={{ height: Math.max(insets.bottom, SIDE) + 8 }} />;
-  const people = (talk?.participants ?? []).slice(0, FACES);
-  const workingAgent = line.state === "working" ? dir.agentById.get(line.agentId) : undefined;
+  // The agent at work leads the faces, in its aura: the one sign of its work.
+  const worker = line.state === "working" ? line.agentId : null;
+  const took = talk?.participants ?? [];
+  const people = (
+    worker
+      ? [{ type: "agent" as const, id: worker }, ...took.filter((p) => !(p.type === "agent" && p.id === worker))]
+      : took
+  ).slice(0, FACES);
+  const workingAgent = worker ? dir.agentById.get(worker) : undefined;
   const color = agentLook(workingAgent).color;
   const ink = workingAgent ? nameInk(color, scheme === "dark") : c.agent;
   const words =
@@ -125,31 +128,32 @@ export function FileTalkLine({
         <Glass liquid interactive={false} intensity={70} style={[styles.pill, { borderColor: c.line2 }]}>
           {people.length > 0 ? (
             <View style={styles.faces}>
-              {people.map((p, i) => (
-                <View
-                  key={`${p.type}:${p.id}`}
-                  style={[
-                    styles.face,
-                    i > 0 && styles.faceOver,
-                    p.type === "agent" ? styles.tile : styles.round,
-                    { borderColor: c.glassSolid },
-                  ]}
-                >
-                  <Face who={p} size={FACE} live={false} />
-                </View>
-              ))}
+              {people.map((p, i) => {
+                const atWork = p.type === "agent" && p.id === worker;
+                return (
+                  <View
+                    key={`${p.type}:${p.id}`}
+                    style={[
+                      styles.face,
+                      atWork && styles.aura,
+                      i > 0 && styles.faceOver,
+                      p.type === "agent" ? styles.tile : styles.round,
+                      { borderColor: c.glassSolid },
+                    ]}
+                  >
+                    <Face who={p} size={FACE} live={false} mode={atWork ? "run" : "idle"} />
+                  </View>
+                );
+              })}
             </View>
           ) : (
             <Icon name="chat" size={20} color={c.muted} />
           )}
           <View style={styles.words}>
             {line.state === "working" ? (
-              <>
-                <PixelOrbit color={color} size={12} />
-                <Text variant="body" numberOfLines={1} style={[styles.working, { color: ink }]}>
-                  {words}
-                </Text>
-              </>
+              <Text variant="body" numberOfLines={1} style={[styles.working, { color: ink }]}>
+                {words}
+              </Text>
             ) : (
               <Text variant="body" tone={line.state === "start" ? "muted" : "ink2"} numberOfLines={1}>
                 {words}
@@ -185,6 +189,8 @@ const styles = StyleSheet.create({
   },
   faces: { flexDirection: "row", alignItems: "center" },
   face: { borderWidth: RING, overflow: "hidden" },
+  // The face at work keeps its aura past its ring (the pill's own height has room for it).
+  aura: { overflow: "visible" },
   faceOver: { marginLeft: -6 },
   round: { borderRadius: (FACE + RING * 2) / 2 },
   // An agent's tile keeps its corner: 30% of the side, as every face tile.

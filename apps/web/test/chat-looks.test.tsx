@@ -240,7 +240,7 @@ describe("The room a bubble's last line keeps for its time", () => {
 });
 
 describe("a row with no bubble in a DM", () => {
-  test("keeps its name ahead of its time, as in a channel: a time alone beside a face reads as a broken line", async () => {
+  test("a request alone is its bubble: no line over it, its time at its title's end (a DM names nobody)", async () => {
     const state = seedState();
     const channelId = seedDm(state, { type: "agent", id: ADA_ID }, { body: "x" });
     state.messages = [
@@ -255,14 +255,19 @@ describe("a row with no bubble in a DM", () => {
     const card = row("c1");
     expect(card.dataset.look).toBe("bubbles");
     expect(card.dataset.names).toBeUndefined();
-    const head = card.querySelector(".ac-msg__head") as HTMLElement;
-    expect(head.querySelector(".ac-msg__author")?.textContent).toContain("Ada");
-    expect(head.querySelector(".ac-msg__time")?.textContent).toContain(":");
+    // The card is the bubble and says when (ADR 0273, addendum of 2026-12-03): no line over it, where a time alone
+    // beside a face would read as a broken line, and no top line of its own to hold only a time: it ends the title's
+    // line. The row's name stays for screen readers.
+    expect(card.querySelector(".ac-msg__head")).toBeNull();
+    const request = card.querySelector(".rq.rq--alone") as HTMLElement;
+    expect(request.querySelector(".rq__head")).toBeNull();
+    expect(request.querySelector(".rq__title-row .rq__asked")?.textContent).toMatch(/\d{2}:\d{2}/);
+    expect(card.querySelector(".ac-visually-hidden .ac-msg__author")?.textContent).toContain("Ada");
   });
 });
 
 describe("a reply being written in Bolhas", () => {
-  test("no bubble while it works: the bar says it writes, and how long it has been at it", async () => {
+  test("no bubble while it works: the last row says it writes, and how long it has been at it", async () => {
     const state = seedState();
     const channelId = seedDm(state, { type: "agent", id: ADA_ID }, { body: "x" });
     const r = await renderApp(`/org/${ORG_ID}/dm/agent/${ADA_ID}`, { api: createFakeApi(withChatPrefs(state)) });
@@ -280,7 +285,9 @@ describe("a reply being written in Bolhas", () => {
     expect(document.querySelector('article[data-run-id="r-live"]')).toBeNull();
     const bar = document.querySelector('.ac-typing[data-active="true"]') as HTMLElement;
     expect(bar.querySelector(".ac-typing__text")?.textContent).toBe("Ada escrevendo…");
-    expect(bar.querySelector(".ac-typing__elapsed")?.textContent).toMatch(/\d s$/);
+    // Started a minute before the seed's clock: well past a minute by the real one.
+    expect(bar.querySelector(".run-tail__clock")?.textContent).not.toBe("");
+    expect(bar.closest(".working-tail")).not.toBeNull();
   });
 });
 
@@ -324,23 +331,25 @@ describe("Sua conta › Conversa", () => {
     expect(state.me?.organizations[0]?.chatPrefs).toEqual({ channelStyle: "compact", dmTone: "strong" });
   });
 
-  test("where a conversation opens: the newest message until the person picks", async () => {
+  test("where a conversation opens: the last read message until the person picks", async () => {
     const state = withChatPrefs(seedState());
     await openSettings(state);
     const open = screen().getByRole("radiogroup", { name: "Ao abrir uma conversa, me leve para" });
     const checked = (name: string) => within(open).getByRole("radio", { name }).getAttribute("aria-checked");
-    expect(checked("Mensagem mais recente")).toBe("true");
-    expect(checked("Última mensagem lida")).toBe("false");
-    await click(within(open).getByRole("radio", { name: "Última mensagem lida" }));
-    expect(state.calls).toContainEqual({ method: "orgs.setChatPrefs", args: [ORG_ID, { openAt: "read" }] });
-    expect(state.me?.organizations[0]?.chatPrefs).toEqual({ openAt: "read" });
     expect(checked("Última mensagem lida")).toBe("true");
+    expect(checked("Mensagem mais recente")).toBe("false");
+    await click(within(open).getByRole("radio", { name: "Mensagem mais recente" }));
+    expect(state.calls).toContainEqual({ method: "orgs.setChatPrefs", args: [ORG_ID, { openAt: "latest" }] });
+    expect(state.me?.organizations[0]?.chatPrefs).toEqual({ openAt: "latest" });
+    expect(checked("Mensagem mais recente")).toBe("true");
   });
 
-  test("whoever picked the last read message keeps it", async () => {
-    await openSettings(withChatPrefs(seedState(), { openAt: "read" }));
+  test("whoever picked the newest message keeps it", async () => {
+    await openSettings(withChatPrefs(seedState(), { openAt: "latest" }));
     const open = screen().getByRole("radiogroup", { name: "Ao abrir uma conversa, me leve para" });
-    expect(within(open).getByRole("radio", { name: "Última mensagem lida" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(open).getByRole("radio", { name: "Mensagem mais recente" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 
   test("Tamanho do texto: five steps, Padrão until the person picks, and a pick shows at once on the page", async () => {
@@ -372,7 +381,9 @@ describe("Sua conta › Conversa", () => {
     expect(document.documentElement.dataset.textSize).toBe("xl");
     expect(preview()?.dataset.textSize).toBe("xl");
     // The looks' small pictures stay at the default size, so a big step never crowds them.
-    const pictures = [...document.querySelectorAll<HTMLElement>(".chat-look__mini:not(.chat-look__mini--real)")];
+    const pictures = [
+      ...document.querySelectorAll<HTMLElement>(".chat-look__mini:not(.chat-look__mini--real, .chat-look__list)"),
+    ];
     expect(pictures).toHaveLength(6);
     expect(new Set(pictures.map((m) => m.dataset.textSize))).toEqual(new Set(["md"]));
     expect(state.me?.organizations[0]?.chatPrefs).toEqual({ textSize: "xl" });
@@ -441,22 +452,29 @@ describe("opening at the last read message", () => {
     expect(document.querySelector(".channel__unread")?.nextElementSibling).toBe(row("a1"));
   });
 
-  test("by default it opens at the end, with no line", async () => {
+  test("by default it opens there too: the line before the first unread message", async () => {
     await openUnread({});
-    expect(document.querySelector(".channel__unread")).toBeNull();
+    expect(document.querySelector(".channel__unread")?.nextElementSibling).toBe(row("a1"));
   });
 
-  test("whoever picked the newest message opens at the end too", async () => {
+  test("whoever picked the newest message opens at the end, with no line", async () => {
     await openUnread({ openAt: "latest" });
     expect(document.querySelector(".channel__unread")).toBeNull();
   });
 });
 
 test("in bubbles, the cards under someone else's words are bubbles of that message", () => {
-  const looks = readFileSync(new URL("../src/chat/looks.css", import.meta.url), "utf8");
+  // Unlayered, as the cards' own sheets are: in the app's layer (chat/looks.css) their face and corners won.
+  const looks = readFileSync(new URL("../src/over-pages.css", import.meta.url), "utf8");
   expect(looks).toMatch(
-    /\.ac-msg\[data-look="bubbles"\]:not\(\.ac-msg--own\)\s*\.ac-msg__body\s*:is\(\.ag-rc:not\(\.ag-rc--talk\), \.ag-rcg, \.ac-workline\.handed-line, \.rq\) \{\s*background: var\(--msg-bubble\);\s*box-shadow: none;\s*border-radius: 6px 18px 18px 6px;/,
+    /\.ac-msg\[data-look="bubbles"\]:not\(\.ac-msg--own\)\s*\.ac-msg__body\s*:is\(\.ag-rc:not\(\.ag-rc--talk\), \.ag-rcg, \.rq\) \{\s*background: var\(--msg-bubble\);\s*box-shadow: none;\s*border-radius: 6px 18px 18px 6px;/,
   );
   expect(looks).toContain('.ac-msg[data-look="bubbles"]:not(.ac-msg--own) .rq > .ac-approval__sky {\n  display: none;');
-  expect(looks).toMatch(/\.ac-msg__body > \.ac-msg__text ~ :is\(\.ag-rcs, \.handed-line, \.rq\) \{\s*margin-top: 3px;/);
+  expect(looks).toMatch(/\.ac-msg__body > \.ac-msg__text ~ :is\(\.ag-rcs, \.rq\) \{\s*margin-top: 3px;/);
+  // A request alone is its message's bubble: a bubble's corners in its run.
+  expect(looks).toMatch(/:not\(\.ac-msg--own\) \.ac-msg__body \.rq\.rq--alone \{\s*border-radius: 18px;/);
+  const base = readFileSync(new URL("../src/chat/looks.css", import.meta.url), "utf8");
+  expect(base).not.toContain(".ag-rcg, .rq) {");
+  // A handed work's line is no card: a quiet line on the bubble's text, so it never runs past the bubble's edge.
+  expect(base).not.toContain(".ac-workline.handed-line");
 });

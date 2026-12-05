@@ -9,6 +9,7 @@ import {
   useLeaveChannel,
   useMuteChannel,
   useRoster,
+  useUpdateChannel,
 } from "@agenteschat/client";
 import { WORK_TICK_MS, workLine, workLineText } from "@agenteschat/client/lib/agent-work";
 import { managesAgent, opensDetails } from "@agenteschat/client/lib/audience";
@@ -19,12 +20,12 @@ import { isConnected, sheetGroups } from "@agenteschat/client/lib/member-groups"
 import { can, leavesChannel, makesAgents, managesChannel, setsAutoReply } from "@agenteschat/client/lib/permissions";
 import { agentMemberLine, agentStatusShort, agentWhyKey, isAgentOff, liveLine } from "@agenteschat/client/lib/presence";
 import { joinsChannels } from "@agenteschat/client/lib/right-hand";
-import { picksForMe, replyAloneKey } from "@agenteschat/client/lib/routing";
+import { leadTakesRoom, picksForMe, replyAloneKey } from "@agenteschat/client/lib/routing";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshControl, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { LayoutAnimationConfig } from "react-native-reanimated";
 import { useOrg } from "@/providers/org";
 import {
@@ -35,6 +36,7 @@ import {
   GroupedList,
   GroupedRow,
   Locked,
+  RefreshControl,
   SCREEN_X,
   SearchField,
   SkeletonList,
@@ -44,7 +46,7 @@ import { router } from "@/ui/navigation";
 import { chooseAction, confirmAction, Gap, SettingsPage } from "../settings/parts";
 import { AgentFace, Face, OpensAgent } from "../shared/Face";
 import { LoadFailed } from "../shared/FirstUse";
-import { useColors, useDirectory, useMeId, useNow, useOrgId, usePullRefresh } from "../shared/hooks";
+import { useColors, useDirectory, useMeId, useNow, useOrgId, useOwnsAgent, usePullRefresh } from "../shared/hooks";
 import { PushedLargeTitle } from "../shared/PushedLargeTitle";
 import { goBack, Loaded, successHaptic, tapHaptic, useLatest } from "../shared/parts";
 import { usePresenceOf } from "../status/hooks";
@@ -77,19 +79,27 @@ function useRefresh(channelId: string) {
   };
 }
 
-/** An agent's line says how it answers my messages: on its own only while something reads the ones that mention nobody. */
+/**
+ * An agent's line says how it answers my messages: on its own only while something reads the ones that mention nobody.
+ * The responsible agent's line says that first, alone when it answers on its own and something picks for me.
+ */
 const lineOf = (
   t: TFunction,
   w: Pick<Who, "kind" | "autoReply" | "handle" | "name" | "email">,
   routing: AiRouting | undefined,
-) =>
-  w.kind === "agent"
-    ? !w.autoReply
-      ? t("channelMembers.mentionLine", { handle: w.handle })
-      : !picksForMe(routing)
-        ? t(replyAloneKey(routing), agentGrammar(w.name))
-        : t("channelMembers.aloneLine", agentGrammar(w.name))
-    : w.email;
+  /** It is the agent responsible for the channel. */
+  lead = false,
+) => {
+  if (w.kind !== "agent") return w.email;
+  const line = !w.autoReply
+    ? t("channelMembers.mentionLine", { handle: w.handle })
+    : !picksForMe(routing)
+      ? t(replyAloneKey(routing), agentGrammar(w.name))
+      : t("channelMembers.aloneLine", agentGrammar(w.name));
+  if (!lead) return line;
+  const responsible = t("channelMembers.lead");
+  return w.autoReply && leadTakesRoom(routing) ? responsible : [responsible, line].join(" · ");
+};
 
 /**
  * "Tirar do canal", asked first in the system's confirmation (what it changes for them), then done: a toast says it and
@@ -202,7 +212,8 @@ export function ChannelMembersScreen({ channelId }: { channelId: string }) {
     if (w.kind === "person") return lineOf(t, w, routing);
     const a = presence.agent(w.id);
     const why = a ? agentWhyKey(a.presence, a.noAi) : null;
-    if (!a || !why) return [workText(w.id), lineOf(t, w, routing)].filter(Boolean).join("\n");
+    if (!a || !why)
+      return [workText(w.id), lineOf(t, w, routing, w.id === channel?.leadAgentId)].filter(Boolean).join("\n");
     const own = liveLine(a.noAi ? null : a.status?.status, now);
     const under = agentMemberLine(workText(w.id), own && agentStatusShort(t, own, i18n.language), why);
     return under?.work ?? (under?.line ? lineText(under.line) : t(`presence.agentWhy.${why}`));
@@ -295,6 +306,7 @@ export function ChannelMembersScreen({ channelId }: { channelId: string }) {
                             sub={subtitleOf(w)}
                             // Off for now (the web's Offline rows): in faint, under its own header.
                             faint={off(w)}
+                            working={w.kind === "agent" && presence.agent(w.id)?.presence === "working"}
                             opens={opens(w, mine)}
                             ring={c.raised}
                             onOpen={open}
@@ -325,8 +337,8 @@ export function ChannelMembersScreen({ channelId }: { channelId: string }) {
 type RowOpens = "screen" | "menu" | "profile" | null;
 
 /**
- * One member: the face (an agent's opens its profile), the name, the line under it, faint while off. Drawn again only
- * when what it shows changes, not at every change of anyone's presence.
+ * One member: the face (an agent's opens its profile, in its aura at work: ADR 0084 §26), the name, the line under
+ * it, faint while off. Drawn again only when what it shows changes, not at every change of anyone's presence.
  */
 const RosterRow = memo(function RosterRow({
   kind,
@@ -335,6 +347,7 @@ const RosterRow = memo(function RosterRow({
   label,
   sub,
   faint,
+  working,
   opens,
   ring,
   onOpen,
@@ -345,6 +358,8 @@ const RosterRow = memo(function RosterRow({
   label: string;
   sub: string;
   faint: boolean;
+  /** An agent at work: its face wears its aura in place of the "working" badge. */
+  working: boolean;
   opens: RowOpens;
   /** The surface the face's presence badge is ringed in. */
   ring: string;
@@ -352,7 +367,9 @@ const RosterRow = memo(function RosterRow({
   /** Always with a face: GroupedList reads it to start the hairline after the face's column, as a GroupedRow's. */
   leading: boolean;
 }) {
-  const face = <Face who={{ type: kind, id }} size={FACE} live={false} presence ring={ring} />;
+  const face = (
+    <Face who={{ type: kind, id }} size={FACE} live={false} presence ring={ring} mode={working ? "run" : "idle"} />
+  );
   const what = opens;
   const tap =
     what === null
@@ -384,16 +401,16 @@ function ChannelOwnActions({ channel }: { channel: Channel }) {
   const leave = useLeaveChannel(orgId);
   const roster = useRoster(orgId, channel.id);
   const failed = (e: unknown) => toast({ title: errorText(t, e, i18n.language), icon: "x" });
-  const go = () =>
-    leave.mutate(channel.id, {
-      onSuccess: () => {
-        successHaptic();
-        toast({ title: t("channel.left", { channel: channel.name }), icon: "check" });
-        // This screen and the conversation under it.
-        router.dismiss(2);
-      },
-      onError: failed,
-    });
+  // The channel leaves my lists before the server answers: this screen and the conversation under it go at once, and
+  // the answer arrives as a toast (a refusal puts the lists back). The promise, not per-call callbacks: they don't run
+  // once this screen is gone.
+  const go = () => {
+    successHaptic();
+    router.dismiss(2);
+    leave
+      .mutateAsync(channel.id)
+      .then(() => toast({ title: t("channel.left", { channel: channel.name }), icon: "check" }), failed);
+  };
   const ask = () => {
     if (channel.visibility !== "private") return go();
     const alone = (roster.data ?? []).filter((m) => m.type !== "agent").length === 1;
@@ -473,6 +490,15 @@ export function ChannelAgentScreen({ channelId, agentId }: { channelId: string; 
       toast({ title: t("mobile.app.failed"), icon: "x" });
     },
   });
+  // The channel's responsible agent: one at a time, set here for this one or taken back.
+  const update = useUpdateChannel(orgId, channelId);
+  const isLead = channel?.leadAgentId === agentId;
+  const setLead = (on: boolean) => {
+    update.mutate(
+      { leadAgentId: on ? agentId : null },
+      { onError: (e) => toast({ title: errorText(t, e), icon: "x" }) },
+    );
+  };
   // Taken out (here, from elsewhere meanwhile, or opened by an old link): nothing to set here any more. Once: the
   // removal's own success and the roster read again after it both lead here.
   const left = useRef(false);
@@ -515,7 +541,7 @@ export function ChannelAgentScreen({ channelId, agentId }: { channelId: string; 
             </GroupedList>
           ) : null}
           {/* How it answers here: the choice for whoever may set it, else said in a line. */}
-          {setsReply ? null : <GroupedFooter>{lineOf(t, who, routing)}</GroupedFooter>}
+          {setsReply ? null : <GroupedFooter>{lineOf(t, who, routing, isLead)}</GroupedFooter>}
           {setsReply ? (
             <>
               <GroupedHeader>{t("channelMembers.replyHeading", g)}</GroupedHeader>
@@ -541,6 +567,18 @@ export function ChannelAgentScreen({ channelId, agentId }: { channelId: string; 
           ) : null}
           {editable ? (
             <>
+              <Gap />
+              <GroupedList>
+                <GroupedRow
+                  label={t("channelMembers.lead")}
+                  labelLines={2}
+                  sub={t("channelMembers.leadHelp")}
+                  subLines={0}
+                  toggle={isLead}
+                  disabled={update.isPending}
+                  onPress={() => setLead(!isLead)}
+                />
+              </GroupedList>
               <Gap />
               <GroupedList>
                 <GroupedRow
@@ -570,7 +608,7 @@ export function AddChannelMembersScreen({ channelId }: { channelId: string }) {
   const api = useApi();
   const toast = useToast();
   const dir = useDirectory();
-  const meId = useMeId();
+  const owns = useOwnsAgent();
   const { org } = useOrg();
   const roster = useRoster(orgId, channelId);
   const refresh = useRefresh(channelId);
@@ -597,11 +635,12 @@ export function AddChannelMembersScreen({ channelId }: { channelId: string }) {
     new Set((roster.data ?? []).map((m) => `${m.type === "agent" ? "agent" : "person"}:${m.id}`)),
     add.isPending || add.isSuccess,
   );
-  // Only the agents this person may place here, as the server's `requirePlacesAgent`: their own, or one they manage
-  // (ADR 0085 addendum of 2026-11-17). Editing an agent, or talking to it, doesn't move it between channels.
+  // Only the agents this person may place here, as the server's `requirePlacesAgent`: their own (or their role's, ADR
+  // 0085, addendum of 2026-11-21), or one they manage (ADR 0085 addendum of 2026-11-17). Editing an agent, or talking
+  // to it, doesn't move it between channels.
   const candidates = [
     ...dir.agents
-      .filter((a) => joinsChannels(a) && ((meId !== null && a.ownerUserId === meId) || managesAgent(a)))
+      .filter((a) => joinsChannels(a) && (owns(a) || managesAgent(a)))
       .map((a) => ({ kind: "agent" as const, id: a.id, name: a.name, line: `@${a.handle}` })),
     ...[...dir.memberById.values()].map((m) => ({
       kind: "person" as const,

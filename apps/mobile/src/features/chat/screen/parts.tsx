@@ -1,38 +1,31 @@
-import { type ConnectionStatus, useMarkChannelRead, useMarkThreadRead, useThreadActivity } from "@agenteschat/client";
+import { useMarkChannelRead, useMarkThreadRead, useThreadActivity } from "@agenteschat/client";
 import { listNames } from "@agenteschat/client/lib/activity";
-import { type ComponentProps, memo, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
-import { useTranslation } from "react-i18next";
-import { StyleSheet, View } from "react-native";
-import { KeyboardGestureArea } from "react-native-keyboard-controller";
-import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
-import { useAppActive } from "@/lib/useAppActive";
 import {
-  Composer,
-  type ComposerProps,
-  Count,
-  Icon,
-  LineIcon,
-  PressScale,
-  Text,
-  useReducedMotion,
-  useTheme,
-} from "@/ui";
+  type ComponentProps,
+  memo,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useTranslation } from "react-i18next";
+import { Platform, StyleSheet, View } from "react-native";
+import { KeyboardGestureArea } from "react-native-keyboard-controller";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import { markChatOpening, PERF_BENCH } from "@/lib/perf-bench";
+import { useAppActive } from "@/lib/useAppActive";
+import { Composer, type ComposerProps, Count, Glass, Icon, PressScale, useTheme } from "@/ui";
+import { useFieldGlass } from "@/ui/Composer";
 import { usePane } from "@/ui/pane";
-import { useColors, useDirectory } from "../../shared/hooks";
+import { useDirectory } from "../../shared/hooks";
 import { useVoiceComposer } from "../../voice/useVoiceComposer";
 import type { VoiceTarget } from "../../voice/useVoiceTake";
 import { ChannelWelcome } from "../ChannelWelcome";
 import type { DockHeight } from "../dock-height";
 import { readMark } from "../logic";
 import type { Unseen } from "../scroll";
-import { withOpacity } from "../turn";
 import { useValueOf, type ValueStore } from "./hooks";
-import { useChatSheet } from "./sheet-mode";
-
-/** A dropped connection shows only past this long (a quick reconnect says nothing). */
-const OFFLINE_AFTER_MS = 1200;
-/** "Conectado de novo" stays this long. */
-const BACK_ONLINE_MS = 1600;
 
 /** The dock's height where it is drawn (`DockHeight`): what reads it redraws, not the conversation around it. */
 const useDockHeight = (dock: DockHeight) => useSyncExternalStore(dock.subscribe, dock.get, dock.get);
@@ -113,7 +106,7 @@ export const ChatComposer = memo(function ChatComposer({
   voiceOn,
   onVoiceSent,
   prepareVoice,
-  voiceTakeBack,
+  voiceAsk,
   onRecording,
   ...composer
 }: Omit<ComposerProps, "voice"> & {
@@ -129,10 +122,13 @@ export const ChatComposer = memo(function ChatComposer({
   onVoiceSent: () => void;
   /** What goes with a take: the words typed beside it and the files, uploaded (`VoiceTarget.prepare`). */
   prepareVoice: NonNullable<VoiceTarget["prepare"]>;
-  voiceTakeBack: NonNullable<VoiceTarget["takeBack"]>;
+  /** The first hold where voice doesn't become text yet (`VoiceTarget.ask`). */
+  voiceAsk: NonNullable<VoiceTarget["ask"]>;
   /** While a take records: the others see "recording audio…" (throttled by the caller). */
   onRecording: () => void;
 }) {
+  // Measuring builds only (`perf-bench`): the field's voice is timed apart from the rest of the dock.
+  if (PERF_BENCH) markChatOpening("composer");
   const voice = useVoiceComposer({
     orgId,
     channelId,
@@ -142,18 +138,25 @@ export const ChatComposer = memo(function ChatComposer({
     authorId,
     enabled: voiceOn,
     prepare: prepareVoice,
-    takeBack: voiceTakeBack,
+    ask: voiceAsk,
     afterSend: onVoiceSent,
     onRecording,
   });
-  // In a file's sheet (ADR 0208) the field raises the sheet to its full height while the person types.
-  const sheet = useChatSheet();
-  return <Composer {...composer} voice={voice} onFocusChange={sheet?.onFieldFocus} />;
+  if (PERF_BENCH) markChatOpening("voice");
+  return <Composer {...composer} voice={voice} />;
 });
+
+const ANDROID = Platform.OS === "android";
+/** The way back's circle, and the slop around it that makes the 48 a thumb needs. */
+const JUMP = 40;
+const JUMP_SLOP = 4;
 
 /**
  * Back to the latest messages: a round button at the bottom right, right above the composer, as on the web.
  * It counts what arrived below, in red when one mentions me; its label says who spoke and who is writing.
+ * On Android its box is that 48 (the circle in its middle, the layout's 40 kept by the margin): a touch outside a
+ * view's box never reaches what is inside it there, so slop past the box alone was lost. Its glyph there is Material's
+ * 24dp icon.
  */
 export function ToLatest({ unseen, onPress }: { unseen: Unseen; onPress: () => void }) {
   const { t } = useTranslation();
@@ -171,29 +174,43 @@ export function ToLatest({ unseen, onPress }: { unseen: Unseen; onPress: () => v
       : "",
     unseen.mentionsMe ? t("mobile.chat.unseen.mentionsYou") : "",
   ].filter(Boolean);
+  const glass = useFieldGlass();
+  const glyph = <Icon name="down" size={ANDROID ? 24 : 20} color={colors.ink2} />;
   return (
     <Animated.View
       entering={reducedMotion ? undefined : FadeIn.duration(160)}
       exiting={reducedMotion ? undefined : FadeOut.duration(120)}
       pointerEvents="box-none"
+      style={ANDROID ? styles.jumpBox : undefined}
     >
       <PressScale
         to={0.92}
         onPress={onPress}
         accessibilityRole="button"
         // A 40-point circle: 4 around it gives the 48 a thumb needs.
-        hitSlop={4}
+        hitSlop={JUMP_SLOP}
         accessibilityLabel={
           said.length > 0 ? t("mobile.chat.toLatestNew", { text: said.join(" · ") }) : t("mobile.chat.toLatest")
         }
-        style={[styles.jump, { backgroundColor: colors.raised, boxShadow: `${shadows.e2}, ${shadows.top}` }]}
+        // A glass circle where the composer under it is glass (`useFieldGlass`); raised elsewhere.
+        style={[
+          styles.jump,
+          glass ? null : { backgroundColor: colors.raised, boxShadow: `${shadows.e2}, ${shadows.top}` },
+        ]}
       >
-        <View style={styles.jumpIcon}>
-          <Icon name="down" size={20} color={colors.ink2} />
-        </View>
+        {glass ? (
+          <Glass liquid interactive={false} style={styles.jumpGlass}>
+            {glyph}
+          </Glass>
+        ) : (
+          <View style={styles.jumpIcon}>{glyph}</View>
+        )}
       </PressScale>
       {unseen.messages > 0 ? (
-        <View style={[styles.jumpCount, { borderColor: colors.bg }]} pointerEvents="none">
+        <View
+          style={[styles.jumpCount, ANDROID && styles.jumpCountInBox, { borderColor: colors.bg }]}
+          pointerEvents="none"
+        >
           <Count
             value={unseen.messages}
             size={11}
@@ -203,47 +220,6 @@ export function ToLatest({ unseen, onPress }: { unseen: Unseen; onPress: () => v
           />
         </View>
       ) : null}
-    </Animated.View>
-  );
-}
-
-/**
- * The connection, above the composer: "No connection. What you send goes out on its own when it's back." while it is
- * down (a quick reconnect says nothing), then "Connected again" for a moment.
- */
-export function Connection({ status }: { status: ConnectionStatus }) {
-  const { t } = useTranslation();
-  const c = useColors();
-  const reduced = useReducedMotion();
-  const down = status === "reconnecting" || status === "closed";
-  const [shown, setShown] = useState<"down" | "back" | null>(null);
-  useEffect(() => {
-    if (down) {
-      const id = setTimeout(() => setShown("down"), OFFLINE_AFTER_MS);
-      return () => clearTimeout(id);
-    }
-    if (status === "open") setShown((s) => (s === "down" ? "back" : s));
-  }, [down, status]);
-  useEffect(() => {
-    if (shown !== "back") return;
-    const id = setTimeout(() => setShown(null), BACK_ONLINE_MS);
-    return () => clearTimeout(id);
-  }, [shown]);
-  if (!shown) return null;
-  const back = shown === "back";
-  return (
-    <Animated.View
-      key={shown}
-      entering={reduced ? undefined : FadeInDown.duration(220)}
-      exiting={reduced ? undefined : FadeOut.duration(160)}
-      accessibilityLiveRegion="polite"
-      style={[styles.conn, { backgroundColor: back ? withOpacity(c.ok, 0.14) : c.warnSoft }]}
-    >
-      {/* On the first line: the offline sentence wraps, and centred on both lines the icon floated between them. */}
-      <LineIcon variant="small" name={back ? "check" : "wifi"} size={15} color={back ? c.ok : c.warn} />
-      <Text variant="small" style={[styles.connText, { color: back ? c.ok : c.warn }]}>
-        {back ? t("mobile.chat.connection.back") : t("mobile.chat.connection.down")}
-      </Text>
     </Animated.View>
   );
 }
@@ -267,6 +243,21 @@ export function FarGate({
   return shown || (away && isFar) ? children : null;
 }
 
+/**
+ * Measuring builds only, mounted only there (`perf-bench`): a moment of the conversation's opening, marked where React
+ * reaches this point of the screen as it draws (`at`), or as it commits (`commit`: its layout effect, the screen's first
+ * when it is the first thing the screen draws).
+ */
+export function OpeningMark({ at, commit }: { at: string; commit?: boolean }) {
+  useState(() => {
+    if (commit !== true) markChatOpening(at);
+  });
+  useLayoutEffect(() => {
+    if (commit === true) markChatOpening(at);
+  }, [at, commit]);
+  return null;
+}
+
 /** The channel's greeting (`ChannelWelcome`) with whether the person touched the conversation, which it reads itself. */
 export function ChannelGreeting({
   touched,
@@ -277,21 +268,25 @@ export function ChannelGreeting({
 
 const styles = StyleSheet.create({
   grow: { flex: 1 },
-  jump: { width: 40, height: 40, borderRadius: 20 },
-  jumpIcon: { flex: 1, alignItems: "center", justifyContent: "center" },
-  jumpCount: { position: "absolute", top: -6, right: -6, borderWidth: 2, borderRadius: 999 },
-  conn: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 8,
-    marginHorizontal: 4,
-    marginBottom: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderTopLeftRadius: 10,
-    borderTopRightRadius: 10,
-    borderBottomRightRadius: 10,
-    borderBottomLeftRadius: 3,
+  jump: { width: JUMP, height: JUMP, borderRadius: JUMP / 2 },
+  // Android: the circle and its slop as the box, which takes the circle's 40 in the layout.
+  jumpBox: {
+    width: JUMP + 2 * JUMP_SLOP,
+    height: JUMP + 2 * JUMP_SLOP,
+    margin: -JUMP_SLOP,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  connText: { flexShrink: 1, fontWeight: "600" },
+  jumpIcon: { flex: 1, alignItems: "center", justifyContent: "center" },
+  // Not clipped to its box, as the field's glass (`Composer`'s `FieldGlass`): its shadow sets it off a plain page.
+  jumpGlass: {
+    flexGrow: 1,
+    borderRadius: JUMP / 2,
+    overflow: "visible",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  jumpCount: { position: "absolute", top: -6, right: -6, borderWidth: 2, borderRadius: 999 },
+  // The count where it sits on the circle, from the larger box.
+  jumpCountInBox: { top: -6 + JUMP_SLOP, right: -6 + JUMP_SLOP },
 });

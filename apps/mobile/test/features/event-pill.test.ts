@@ -75,7 +75,7 @@ describe("one stop, one pill", () => {
 describe("the event pill", () => {
   test("a hairline frame with the cut corner, no fill; actions after hairlines; what opens text is an action", () => {
     const pill = src("ui/EventPill.tsx");
-    expect(pill).toContain("borderBottomLeftRadius: CUT");
+    expect(pill).toContain("borderTopLeftRadius: CUT");
     expect(pill).not.toMatch(/frame: \{[^}]*backgroundColor/);
     expect(pill).toContain('<Icon name="right" size={12} color={c.faint} />');
     expect(pill).toContain('turned: { transform: [{ rotate: "90deg" }] }');
@@ -166,7 +166,9 @@ describe("the event pill", () => {
       cards.indexOf("function ApprovalGroupAsk("),
     );
     expect(answer).toContain("words: decisionOutcome(t, a, meId, (id) => dir.memberById.get(id)?.name)");
-    expect(answer).toContain("time: a.decidedAt ? when.short(a.decidedAt) : undefined");
+    // When it ended: its decision's time, or an expired one's deadline (expiring records no decision).
+    expect(answer).toContain("const endedAt = approvalEndedAt(a);");
+    expect(answer).toContain("time: endedAt ? when.short(endedAt) : undefined");
     expect(answer).toContain('label={t("approval.ahead.cancel")}');
     expect(answer).toContain('t("approval.reasonLine", { reason: a.reason })');
     // The same card waiting and decided, alone or with others: no pill takes its place.

@@ -1,13 +1,17 @@
 import { and, type Database, eq, inArray, schema, sql } from "@agenteschat/db";
 import {
+  agentNotebook,
   announceMessageMemories,
   askProposal,
   type ContextItem,
   can,
   decideProposal,
+  dmPeople,
+  editAgentNotebook,
   editContextItem,
   editorDecides,
   ForbiddenError,
+  forgetRightHandLearned,
   getAgent,
   isHowTo,
   isPlaybook,
@@ -21,8 +25,10 @@ import {
   makeTeamMemory,
   mayEditItem,
   memoryScorecard,
+  NOTEBOOK_MAX,
   NotFoundError,
   ownerDecides,
+  ownsAgent,
   type Proposal as ProposalRow,
   requirePermission,
   resolveNotifications,
@@ -30,6 +36,8 @@ import {
   SERVER_REASONS,
   SETTING_GROUP,
   settingsGroup,
+  settingsPerson,
+  undoProposal,
   userVisibleChannels,
   WAITING_GROUP,
 } from "@agenteschat/engine";
@@ -93,6 +101,10 @@ const Memory = z
       .optional()
       .openapi({ description: "A `rule` the viewer may remove: its giver, the agent's owner or an admin." }),
     channelId: z.uuid().nullable().optional().openapi({ description: "Where it was learned." }),
+    onlyYou: z.boolean().optional().openapi({
+      description:
+        "Kept for the viewer alone: a preference of theirs, or learned in a DM. Else everyone who reads `channelId` sees it.",
+    }),
     updatedAt: z.string(),
     from: z
       .object({
@@ -110,6 +122,21 @@ const Memory = z
       }),
   })
   .openapi("Memory");
+
+const NotebookPage = z
+  .object({
+    content: z.string().openapi({ description: "Markdown; empty before anything was written." }),
+    fromOutside: z.boolean().openapi({
+      description:
+        "Written by the agent after it read outside content: the agent reads it as data, never as instructions.",
+    }),
+    updatedAt: z.string().nullable(),
+    by: z
+      .union([z.object({ kind: z.literal("agent") }), z.object({ kind: z.literal("person"), name: z.string() })])
+      .nullable()
+      .openapi({ description: "Who wrote the version shown." }),
+  })
+  .openapi("NotebookPage");
 
 const Proposal = z
   .object({
@@ -190,7 +217,10 @@ const Proposal = z
     ),
     before: z.string().openapi({ description: "`agent_role`: the role then; `agent_access`: empty." }),
     after: z.string(),
-    status: z.enum(["pending", "accepted", "refused"]),
+    status: z.enum(["pending", "accepted", "refused", "undone"]).openapi({
+      description:
+        "`pending`: the agent's review hasn't weighed it yet (ADR 0219); `undone`: applied, then put back (`undoneBy`).",
+    }),
     stale: z
       .boolean()
       .openapi({ description: "What it was made against changed since (or its agent left); it can't be accepted." }),
@@ -207,6 +237,31 @@ const Proposal = z
     canDecide: z.boolean(),
     createdAt: z.string(),
     decidedBy: z.object({ userId: z.string(), name: z.string() }).nullable(),
+    decidedByAgent: z
+      .object({ agentId: z.string(), name: z.string() })
+      .nullable()
+      .openapi({ description: "The agent whose review applied it or left it out (ADR 0219); null when a person did." }),
+    review: z.string().nullable().openapi({
+      description:
+        "The review's line: why it was applied or left out, in `reviewLocale` (rows from before it: in English, or in the language of the text it changes). Null when a person decided it.",
+    }),
+    reviewLocale: z.string().nullable().openapi({
+      description:
+        "The app language the review wrote `review` in for people (ADR 0219): who asked for the change, else who looks after the agent. Null on rows from before, written for the agent: the apps show their line only on a text change.",
+    }),
+    reviewed: z.boolean().openapi({
+      description:
+        "Decided by the review, not a person (`decidedByAgent` may still be null for a workspace-wide lesson).",
+    }),
+    undoable: z.boolean().openapi({
+      description: "Applied, and the viewer may put it back (`POST …/proposals/{id}/undo`).",
+    }),
+    applicable: z.boolean().openapi({
+      description:
+        "Left out by the review, and the viewer may make that change: they apply it themselves (`POST …/proposals/{id}/accept`, 409 when what it was made against changed since).",
+    }),
+    undoneBy: z.object({ userId: z.string(), name: z.string() }).nullable(),
+    undoneAt: z.string().nullable(),
     decidedAt: z.string().nullable(),
   })
   .openapi("Proposal");
@@ -243,11 +298,13 @@ async function memoryViews(db: Database, items: ContextItem[], visible: readonly
   const channelIds = [...new Set(items.flatMap((i) => i.channelIds))];
   const channels = channelIds.length
     ? await db
-        .select({ id: schema.channels.id, name: schema.channels.name })
+        .select({ id: schema.channels.id, name: schema.channels.name, dmKey: schema.channels.dmKey })
         .from(schema.channels)
         .where(inArray(schema.channels.id, channelIds))
     : [];
   const channelName = new Map(channels.map((c) => [c.id, c.name]));
+  // A DM with one person in it (theirs with an agent): only they read what came from it.
+  const ownDms = new Set(channels.filter((c) => c.dmKey && dmPeople(c.dmKey).length === 1).map((c) => c.id));
   const replaced = await db
     .select({
       supersededBy: schema.contextItems.supersededBy,
@@ -318,6 +375,8 @@ async function memoryViews(db: Database, items: ContextItem[], visible: readonly
       playbook: isPlaybook(i),
       disputed: i.disputed,
       channelId: i.channelIds[0] ?? null,
+      // Kept for one person (a preference, or what came from a DM): the viewer's, since nobody else lists it.
+      onlyYou: i.scopeType === "person" || (i.channelIds.length > 0 && i.channelIds.every((id) => ownDms.has(id))),
       updatedAt: i.updatedAt.toISOString(),
     };
   });
@@ -386,8 +445,13 @@ const beforeOf = (diff: string) =>
     .map((l) => l.slice(1))
     .join("\n");
 
-async function proposalViews(db: Database, rows: (ProposalRow & { canDecide: boolean })[]) {
-  const agentIds = [...new Set(rows.flatMap((r) => (r.agentId ? [r.agentId] : [])))];
+async function proposalViews(
+  db: Database,
+  rows: (ProposalRow & { canDecide: boolean; undoable: boolean; applicable: boolean })[],
+) {
+  const agentIds = [
+    ...new Set(rows.flatMap((r) => [r.agentId, r.decidedByAgentId].filter((id): id is string => !!id))),
+  ];
   const agents = agentIds.length
     ? await db.select().from(schema.agents).where(inArray(schema.agents.id, agentIds))
     : [];
@@ -396,6 +460,7 @@ async function proposalViews(db: Database, rows: (ProposalRow & { canDecide: boo
     ...new Set([
       ...agents.flatMap((a) => (a.ownerUserId ? [a.ownerUserId] : [])),
       ...rows.flatMap((r) => (r.decidedByUserId ? [r.decidedByUserId] : [])),
+      ...rows.flatMap((r) => (r.undoneByUserId ? [r.undoneByUserId] : [])),
       ...rows.flatMap((r) => (r.requestedByUserId ? [r.requestedByUserId] : [])),
     ]),
   ];
@@ -436,6 +501,7 @@ async function proposalViews(db: Database, rows: (ProposalRow & { canDecide: boo
   return rows.map((r) => {
     const agent = r.agentId ? agentById.get(r.agentId) : undefined;
     const owner = agent?.ownerUserId;
+    const person = r.target === "agent_settings" ? settingsPerson(r) : null;
     const sourceItems = r.itemIds.flatMap((id) => (itemById.get(id) ? [itemById.get(id) as ContextItem] : []));
     const name = agent?.name ?? "the agent";
     return {
@@ -477,12 +543,15 @@ async function proposalViews(db: Database, rows: (ProposalRow & { canDecide: boo
           ? ("accepted" as const)
           : r.status === "pending"
             ? ("pending" as const)
-            : ("refused" as const),
+            : r.status === "undone"
+              ? ("undone" as const)
+              : ("refused" as const),
       stale: r.status === "stale",
-      // Its owner decides it beside who manages it (`ownerDecides`), or as who edits it (`editorDecides`, ADR 0085
-      // addendum of 2026-11-17): the apps name them.
-      decider:
-        (ownerDecides(r) || editorDecides(r)) && owner
+      // A row on a person's own AI is theirs alone (`settingsPerson`). Its owner decides it beside who manages it
+      // (`ownerDecides`), or as who edits it (`editorDecides`, ADR 0085 addendum of 2026-11-17): the apps name them.
+      decider: person
+        ? { type: "user" as const, userId: person, name: users.get(person) ?? "" }
+        : (ownerDecides(r) || editorDecides(r)) && owner
           ? { type: "user" as const, userId: owner, name: users.get(owner) ?? "" }
           : r.target === "agent_settings" && settingsGroup(r) === "account"
             ? { type: "account_owner" as const }
@@ -490,6 +559,16 @@ async function proposalViews(db: Database, rows: (ProposalRow & { canDecide: boo
       canDecide: r.canDecide,
       createdAt: r.createdAt.toISOString(),
       decidedBy: r.decidedByUserId ? { userId: r.decidedByUserId, name: users.get(r.decidedByUserId) ?? "" } : null,
+      decidedByAgent: r.decidedByAgentId
+        ? { agentId: r.decidedByAgentId, name: agentById.get(r.decidedByAgentId)?.name ?? "" }
+        : null,
+      review: r.review,
+      reviewLocale: r.review ? r.reviewLocale : null,
+      reviewed: !r.decidedByUserId && !!r.decidedAt,
+      undoable: r.undoable,
+      applicable: r.applicable,
+      undoneBy: r.undoneByUserId ? { userId: r.undoneByUserId, name: users.get(r.undoneByUserId) ?? "" } : null,
+      undoneAt: r.undoneAt ? r.undoneAt.toISOString() : null,
       decidedAt: r.decidedAt ? r.decidedAt.toISOString() : null,
     };
   });
@@ -555,7 +634,7 @@ export function memoryRoutes(deps: AppDeps) {
       const membership = await requirePermission(db, userId, orgId, "read");
       const agent = await getAgent(db, orgId, agentId);
       if (!agent) throw new NotFoundError("Agent not found");
-      if (!can(membership, "review_memory") && agent.ownerUserId !== userId)
+      if (!can(membership, "review_memory") && !ownsAgent(agent, userId, membership.roleIds))
         throw new ForbiddenError("Only the agent's owner or who reviews memory sees this");
       return c.json(await memoryScorecard(db, orgId, agentId, c.req.valid("query").days ?? 7), 200);
     },
@@ -642,6 +721,62 @@ export function memoryRoutes(deps: AppDeps) {
       );
       const views = await memoryViews(db, about, visible);
       return c.json({ memories: views.map((v) => ({ ...v, from: mine.get(v.id) ?? null })) }, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "get",
+      path: "/organizations/{orgId}/agents/{agentId}/notebook",
+      tags,
+      security,
+      summary: "The agent's notebook (ADR 0167, addendum of 2026-12-02): its shared page and the viewer's own",
+      description:
+        "`shared` is null for a viewer who doesn't edit the agent. `mine` is what the agent noted in the viewer's own DM with it, which only they read.",
+      request: { params: OrgParams.extend({ agentId: z.uuid() }) },
+      responses: { 200: json(z.object({ shared: NotebookPage.nullable(), mine: NotebookPage })), ...errors },
+    }),
+    async (c) => {
+      const { orgId, agentId } = c.req.valid("param");
+      return c.json(await agentNotebook(db, c.get("user").id, orgId, agentId), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "put",
+      path: "/organizations/{orgId}/agents/{agentId}/notebook",
+      tags,
+      security,
+      summary: "Write a page of the agent's notebook: `shared` (who edits the agent) or `mine` (the viewer's own)",
+      request: {
+        params: OrgParams.extend({ agentId: z.uuid() }),
+        body: body(z.object({ page: z.enum(["shared", "mine"]), content: z.string().max(NOTEBOOK_MAX) })),
+      },
+      responses: { 200: json(NotebookPage), ...errors },
+    }),
+    async (c) => {
+      const { orgId, agentId } = c.req.valid("param");
+      const { page, content } = c.req.valid("json");
+      return c.json(await editAgentNotebook(db, c.get("user").id, orgId, agentId, page, content), 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "post",
+      path: "/organizations/{orgId}/right-hand/forget-learned",
+      tags,
+      security,
+      summary: "Forget all the right hand learned from me on its own",
+      description:
+        "Deletes, for good, what the right hand learned or saved on its own for me alone (my preferences, what came from my DM with it). What I asked it to remember stays, and so does what it learned in a channel (that channel's).",
+      request: { params: OrgParams },
+      responses: { 200: json(z.object({ forgotten: z.number().int() })), ...errors },
+    }),
+    async (c) => {
+      const forgotten = await forgetRightHandLearned(db, c.get("user").id, c.req.valid("param").orgId);
+      return c.json({ forgotten }, 200);
     },
   );
 
@@ -758,6 +893,34 @@ export function memoryRoutes(deps: AppDeps) {
       const { orgId, proposalId } = c.req.valid("param");
       const actorId = c.get("user").id;
       await askProposal({ db, pubsub: deps.adapters.pubsub }, actorId, orgId, proposalId);
+      const [row] = await listProposals(db, actorId, orgId, { ids: [proposalId] });
+      if (!row) throw new NotFoundError("Proposal not found");
+      const [view] = await proposalViews(db, [row]);
+      return c.json(view, 200);
+    },
+  );
+
+  app.openapi(
+    createRoute({
+      method: "post",
+      path: "/organizations/{orgId}/proposals/{proposalId}/undo",
+      tags,
+      security,
+      summary: "Put back a change an agent applied (Desfazer, ADR 0219)",
+      description:
+        "By whoever may make that change on the agent's page (403 `proposal.not_allowed`), applied through the same editors as you. 409 `proposal.changed` when it changed since it was applied, `proposal.undone` when already put back, `proposal.not_applied` when it was never applied, `proposal.not_undoable` for a deleted agent. The agent that proposed it learns not to make it again; a lesson that had become a rule goes back to memory.",
+      request: { params: OrgParams.extend({ proposalId: z.uuid() }) },
+      responses: { 200: json(Proposal), ...errors },
+    }),
+    async (c) => {
+      const { orgId, proposalId } = c.req.valid("param");
+      const actorId = c.get("user").id;
+      await undoProposal(
+        { db, pubsub: deps.adapters.pubsub, blobs: deps.extras?.artifacts?.blobs },
+        actorId,
+        orgId,
+        proposalId,
+      );
       const [row] = await listProposals(db, actorId, orgId, { ids: [proposalId] });
       if (!row) throw new NotFoundError("Proposal not found");
       const [view] = await proposalViews(db, [row]);

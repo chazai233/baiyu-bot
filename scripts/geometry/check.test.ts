@@ -12,11 +12,25 @@ import {
   keyOf,
   lasting,
   PHONE_ONLY,
+  parseShard,
   playwrightChromes,
   SELF_TESTED,
+  sliceOf,
 } from "./check";
+import { LIMIT, SCROLL_TWINS, scoreOf, scrollFaults, TWINS } from "./shifts";
 
 describe("geometry check", () => {
+  test("CI's slices of the screens: each as large as the others, together every screen once", () => {
+    const screens = Array.from({ length: 10 }, (_, i) => `s${i}.html`);
+    const slices = [1, 2, 3, 4].map((index) => sliceOf(screens, { index, count: 4 }));
+    expect(slices.map((s) => s.length)).toEqual([3, 3, 2, 2]);
+    expect(slices.flat().sort()).toEqual([...screens].sort());
+    expect(sliceOf(screens, null)).toEqual(screens);
+    expect(parseShard("2/4")).toEqual({ index: 2, count: 4 });
+    expect(parseShard(undefined)).toBeNull();
+    for (const bad of ["0/4", "5/4", "2", "a/b", "1/0"]) expect(() => parseShard(bad)).toThrow();
+  });
+
   test("a new offender is new at its width, and words or size never make one", () => {
     const f = { rule: "edge", el: "a.ac-btn", box: "li.home-row", px: 1, text: "Abrir" };
     expect(keyOf(f, 320)).toBe("edge@320 a.ac-btn in li.home-row");
@@ -129,12 +143,54 @@ describe("geometry check", () => {
     expect(fixture).toContain("good-midword--hyphens");
     // The face on a menu's top that changes the photo (`MenuFace`) is no row: neither its height nor its room.
     for (const twin of ["good-menuitem--face", "good-rim--face"]) expect(fixture).toContain(twin);
+    // A glyph-led action among faces wraps its line under its name: a described row's height, not an option's.
+    expect(fixture).toContain("good-menuitem--glyph");
     // A chip field grown to a second line of tokens is still the stack's height on its first.
     expect(fixture).toContain("good-fieldwidth--grown");
     for (const rule of SELF_TESTED) {
       expect(fixture).toContain(`bad-${rule}`);
       expect(fixture).toContain(`good-${rule}`);
       expect(`${rules}${check}`).toContain(`rule: "${rule}"`);
+    }
+  });
+
+  test("layout shifts: a screen's score is Chromium's shifts plus the jumps, and every fixture case has its twin", () => {
+    const moved = (value: number) => ({ at: 0, value, sources: ["article.ac-msg"] });
+    const score = scoreOf({ entries: [moved(0.001)], jumps: [moved(0.05), moved(0.0005)] });
+    expect(score.total).toBeCloseTo(0.0515, 6);
+    expect(score.total).toBeGreaterThan(LIMIT);
+    expect(score.worst.map((w) => [w.kind, w.value])).toEqual([
+      ["jump", 0.05],
+      ["shift", 0.001],
+      ["jump", 0.0005],
+    ]);
+    expect(scoreOf({ entries: [], jumps: [] }).total).toBe(0);
+    const fixture = readFileSync(join(import.meta.dir, "shifts-fixture.html"), "utf8");
+    for (const twin of TWINS) {
+      expect(fixture).toContain(twin);
+      expect(TWINS).toContain(twin.startsWith("bad-") ? twin.replace("bad-", "good-") : twin.replace("good-", "bad-"));
+    }
+  });
+
+  test("scrolling: rows moving by themselves and waits at the top fail anywhere, rows drawn late only with no anchoring", () => {
+    const still = { off: 0, worst: 0, wall: 0, resized: 0, frames: 900 };
+    expect(scrollFaults(still, true)).toEqual([]);
+    expect(scrollFaults({ ...still, off: 476, worst: 416 }, false)).toEqual([
+      "rows on screen moved 476 px by themselves (at most 416 px in a frame)",
+    ]);
+    expect(scrollFaults({ ...still, wall: 24 }, false)).toEqual(["waited 24 frames at the top for older messages"]);
+    // Chromium draws a skipped row before it reaches the screen and anchors the list: only its height changed.
+    expect(scrollFaults({ ...still, resized: 238 }, false)).toEqual([]);
+    expect(scrollFaults({ ...still, resized: 238 }, true)).toEqual([
+      "238 times a row changed height as it came into view",
+    ]);
+    expect(scrollFaults({ ...still, whole: 260 }, true)).toEqual(["260 rows laid out once and never skipped again"]);
+    const fixture = readFileSync(join(import.meta.dir, "shifts-fixture.html"), "utf8");
+    for (const twin of SCROLL_TWINS) {
+      expect(fixture).toContain(twin);
+      expect(SCROLL_TWINS).toContain(
+        twin.startsWith("bad-") ? twin.replace("bad-", "good-") : twin.replace("good-", "bad-"),
+      );
     }
   });
 
@@ -227,5 +283,18 @@ describe("geometry check", () => {
     expect(layerOf(/\n\s*\.ac-card\s*\{/)).toBe("base");
     expect(layerOf(/\n\s*\.page-title\s*\{/)).toBe("base");
     expect(layerOf(/\n\s*\.roles-list\s*\{/)).toBeUndefined();
+  });
+});
+
+describe("the baseline only shrinks", () => {
+  test("an entry added under an old rule fails; a new rule's starting debt and an accepted entry pass", async () => {
+    const { acceptedIn, rulesIn, unexplained } = await import("./baseline-shrinks");
+    const rules = rulesIn("  const rules = {\n    edge(out) {\n    },\n    pad(out) {\n");
+    expect([...rules]).toEqual(["edge", "pad"]);
+    const accepted = acceptedIn("fix(web): a thing\n\ngeometry-accept: pad@320 span.x in div.y\n");
+    const base = ["edge@1280 a.b in c.d"];
+    const now = [...base, "edge@320 a.b in c.d", "pad@320 span.x in div.y", "formfill@1280 div.x in div.y"];
+    expect(unexplained(base, now, rules, accepted)).toEqual(["edge@320 a.b in c.d"]);
+    expect(unexplained(now, base, rules, new Set())).toEqual([]);
   });
 });

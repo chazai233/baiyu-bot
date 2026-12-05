@@ -53,6 +53,7 @@ async function open(
     standing,
     createdAt,
     mode,
+    paysPlan,
     beta = { id: BETA_ID, name: "Beta", role: "member" },
     state = seedState(),
   }: {
@@ -62,6 +63,8 @@ async function open(
     standing?: OrgSummary["standing"];
     createdAt?: string;
     mode?: OrgSummary["mode"];
+    /** They pay for Acme's plan. */
+    paysPlan?: boolean;
     /** Null: Acme is their only workspace. */
     beta?: OrgSummary | null;
     state?: ReturnType<typeof seedState>;
@@ -77,6 +80,7 @@ async function open(
       ...(standing ? { standing } : {}),
       ...(createdAt ? { createdAt } : {}),
       ...(mode ? { mode } : {}),
+      ...(paysPlan ? { paysPlan: true as const } : {}),
     },
     ...(beta ? [beta] : []),
   ];
@@ -92,7 +96,7 @@ describe("deleting a workspace (Configurações › Geral)", () => {
     expect(card.textContent).toContain(
       "Acme fica só para leitura para todos agora. Ele é apagado de vez depois de 7 dias.",
     );
-    expect(within(card).getByRole("button", { name: "Apagar workspace…" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Apagar workspace" })).toBeTruthy();
     for (const admin of [true, false]) {
       cleanup();
       const state = seedState();
@@ -108,7 +112,7 @@ describe("deleting a workspace (Configurações › Geral)", () => {
     // A co-owner put a zero-width space in the name: typing it plainly still confirms.
     const { state, router } = await open(`/org/${ORG_ID}/settings`, { name: "Ac\u200bme" });
     const email = state.me?.user.email ?? "";
-    await click(screen().getByRole("button", { name: "Apagar workspace…" }));
+    await click(screen().getByRole("button", { name: "Apagar workspace" }));
     await settle(4);
     const dialog = screen().getByRole("dialog", { name: "Apagar Ac\u200bme?" });
     expect(dialog.textContent).toContain("Qualquer dono pode restaurar até");
@@ -248,7 +252,8 @@ describe("a workspace being deleted opens as ever, read-only, under a line on to
 
   test("what would change it is greyed out or gone, and the line stays on top in Criar agente; the person's own stays", async () => {
     const frozen = () => document.querySelector("fieldset.settings__frozen");
-    const pill = () => screen().queryByRole("group", { name: "Meu Início" });
+    // Início's header: Organizar and + Widget, as a board's page has them.
+    const pill = () => screen().queryByRole("button", { name: "Organizar" });
     // As ever first: Novo agente under the agents, Organizar and Widget on Início, Geral's fields.
     await open(`/org/${ORG_ID}`);
     expect(document.querySelector(".sidebar__new-agent")).toBeTruthy();
@@ -328,6 +333,57 @@ describe("a workspace being deleted, at its end and in the desktop app", () => {
   });
 });
 
+describe("a plan its payer would lose with the workspace", () => {
+  const unpaid = {
+    id: BETA_ID,
+    name: "Beta",
+    role: "owner" as const,
+    standing: { state: "hold" as const, reason: "payment" },
+  };
+  const withBilling = () => {
+    const state = seedState();
+    state.authConfig = { billingUrl: "https://billing.example.com" };
+    return state;
+  };
+  const paid = (path: string, extra: { deletion?: OrgDeletion } = {}) =>
+    open(path, { beta: unpaid, state: withBilling(), paysPlan: true, ...extra });
+
+  test("deleting it offers to move the plan to their workspace without one, which goes in one click", async () => {
+    const { state } = await paid(`/org/${ORG_ID}/settings`);
+    await click(screen().getByRole("button", { name: "Apagar workspace" }));
+    await settle(4);
+    const dialog = screen().getByRole("dialog", { name: "Apagar Acme?" });
+    expect(dialog.textContent).toContain("Seu plano fica com este workspace e para de renovar.");
+    expect(dialog.textContent).not.toContain("O plano dele para de renovar.");
+    await click(within(dialog).getByRole("button", { name: "Mover meu plano para Beta" }));
+    await settle(4);
+    expect(state.calls.filter((c) => c.method === "orgs.movePlan").map((c) => c.args)).toEqual([[ORG_ID, BETA_ID]]);
+    expect(dialog.textContent).toContain("Seu plano está indo para Beta. Chega em cerca de um minuto.");
+    expect(within(dialog).queryByRole("button", { name: "Mover meu plano para Beta" })).toBeNull();
+  });
+
+  test("being deleted, its line offers the move beside Restaurar until the date", async () => {
+    const deletion = { dueAt: soon(6), requestedAt: new Date().toISOString(), requestedBy: null };
+    const { state } = await paid(`/org/${ORG_ID}/settings`, { deletion });
+    const line = screen().getByRole("region", { name: "Status do workspace" });
+    expect(line.textContent).toContain("Seu plano para de renovar com ele.");
+    await click(within(line).getByRole("button", { name: "Mover meu plano para Beta" }));
+    await settle(4);
+    expect(state.calls.filter((c) => c.method === "orgs.movePlan").map((c) => c.args)).toEqual([[ORG_ID, BETA_ID]]);
+    expect(line.textContent).toContain("Seu plano está indo para Beta.");
+    expect(within(line).getByRole("button", { name: "Restaurar workspace" })).toBeTruthy();
+  });
+
+  test("someone who doesn't pay for it, or with no workspace to take it, reads the plan stops renewing", async () => {
+    await open(`/org/${ORG_ID}/settings`, { beta: unpaid, state: withBilling() });
+    await click(screen().getByRole("button", { name: "Apagar workspace" }));
+    await settle(4);
+    const dialog = screen().getByRole("dialog", { name: "Apagar Acme?" });
+    expect(dialog.textContent).toContain("O plano dele para de renovar.");
+    expect(within(dialog).queryByRole("button", { name: /Mover meu plano/ })).toBeNull();
+  });
+});
+
 describe("the workspace menu tells closed and same-named workspaces apart", () => {
   const rows = async () => {
     await act(async () => {
@@ -364,6 +420,18 @@ describe("the workspace menu tells closed and same-named workspaces apart", () =
     const [first, second] = await rows();
     expect(first?.textContent).toMatch(/Criado em 10 jan/);
     expect(second?.textContent).toMatch(/Criado em 2 mar/);
+  });
+
+  test("a personal one of mine is me, with the line under the name a team's has (ADR 0159)", async () => {
+    const { state } = await open(`/org/${ORG_ID}/issues`, {
+      beta: { id: BETA_ID, name: "Pessoal", role: "owner", mode: "personal" },
+    });
+    const [acme, mine] = await rows();
+    expect(acme?.querySelector(".ac-mo__name")?.textContent).toBe("Acme");
+    expect(acme?.querySelector(".ac-menu__desc")?.textContent).toBe("Dono");
+    // My name on it, never the workspace's, and "Pessoal" where a team's says my role: the same two lines.
+    expect(mine?.querySelector(".ac-mo__name")?.textContent).toBe(state.me?.user.name);
+    expect(mine?.querySelector(".ac-menu__desc")?.textContent).toBe("Pessoal");
   });
 });
 
@@ -419,7 +487,7 @@ describe("the desktop app lists every server's workspaces (ADR 0154)", () => {
       expect.stringMatching(/Oficina.*4/),
       expect.stringContaining("Adicionar workspace"),
       // Another account beside this one (ADR 0183).
-      expect.stringContaining("Adicionar conta"),
+      expect.stringContaining("Adicionar outra conta"),
     ]);
     expect(menu.queryByText("Novo workspace")).toBeNull();
     await click(menu.getAllByRole("menuitem")[2] as Element);
@@ -441,7 +509,7 @@ describe("the desktop app lists every server's workspaces (ADR 0154)", () => {
       "agentes.chat",
       expect.stringMatching(/Oficina.*4/),
       expect.stringContaining("Adicionar workspace"),
-      expect.stringContaining("Adicionar conta"),
+      expect.stringContaining("Adicionar outra conta"),
     ]);
     await click(menu.getByText("Novo workspace"));
     await settle(4);
@@ -463,7 +531,7 @@ describe("the desktop app lists every server's workspaces (ADR 0154)", () => {
       expect(all.slice(all.indexOf("Seus workspaces") + 1)).toEqual([
         ...servers,
         expect.stringContaining("Adicionar workspace"),
-        expect.stringContaining("Adicionar conta"),
+        expect.stringContaining("Adicionar outra conta"),
         "Sair",
       ]);
       if (here === OWN) {
@@ -483,7 +551,7 @@ describe("the desktop app lists every server's workspaces (ADR 0154)", () => {
       expect.stringContaining("Beta"),
       expect.stringContaining("Novo workspace"),
       // The one thing new in a browser: another account beside this one (ADR 0183).
-      expect.stringContaining("Adicionar conta"),
+      expect.stringContaining("Adicionar outra conta"),
     ]);
     expect(menu.queryByText("Adicionar workspace")).toBeNull();
   });
@@ -606,7 +674,7 @@ describe("deleting your account (Configurações › Sua conta)", () => {
     expect(screen().getByRole("heading", { name: "Acme está indisponível" })).toBeTruthy();
     expect(within(heading()).queryByRole("button", { name: "Sair" })).toBeNull();
     expect(screen().getByRole("button", { name: "Sair" })).toBeTruthy();
-    await click(within(heading()).getByRole("button", { name: "Apagar conta…" }));
+    await click(within(heading()).getByRole("button", { name: "Apagar conta" }));
     await settle(6);
     expect(screen().getByRole("dialog", { name: "Apagar a sua conta inteira?" })).toBeTruthy();
     // Kept in the address: a sign-in again comes back to it.

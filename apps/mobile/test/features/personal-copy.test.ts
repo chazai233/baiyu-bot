@@ -53,15 +53,17 @@ describe("a personal workspace's words on the phone (ADR 0159)", () => {
     expect(create).toContain(': t("mobile.agents.created", { name: agent.name })');
   });
 
-  test("a request that leaves the workspace says the person's, on the card, the sheet and the chips", () => {
-    expect(src("chat/cards.tsx")).toContain('kindNote={high ? t(modeKey(org, "mobile.approval.leaves")) : undefined}');
+  test("a request that leaves the workspace says the person's, on the card, the screen and the chips", () => {
     const parts = src("approvals/parts.tsx");
+    // The card's and the screen's one warning (ADR 0273): what leaves a personal workspace goes to someone else.
+    expect(parts).toContain('const key = found.warning === "leaves" && personal ? "leavesPersonal" : found.warning;');
+    expect(src("chat/cards.tsx")).toContain("notice={<ApprovalWarningLine approval={a} />}");
+    expect(src("approvals/ApprovalSheet.tsx")).toContain("<ApprovalWarningLine approval={a} large />");
     // Only "external" has a sibling: the other traits keep their one key.
     expect(parts).toContain(
       'trait === "external" && personal ? "mobile.approval.trait.externalPersonal" : `mobile.approval.trait.',
     );
     expect(parts).toContain("label={t(traitKey(tr, personal))}");
-    expect(src("approvals/ApprovalSheet.tsx")).toContain("t(traitKey(tr, isPersonal(org)))");
   });
 
   test("a channel is a group conversation: New, its sheet and the conversation switcher", () => {
@@ -81,8 +83,9 @@ describe("a personal workspace's words on the phone (ADR 0159)", () => {
     );
   });
 
-  test("connectors are suggested for the person and connected by whoever runs the workspace, never by name", () => {
-    expect(src("connectors/ConnectorsScreen.tsx")).toContain('? t("connectors.suggestedPersonal")');
+  test("connectors are featured with no heading of the workspace's name, and connected by whoever runs it", () => {
+    // The suggested services are cards with no "Sugeridos para <workspace>" over them: no "for Personal" to word.
+    expect(src("connectors/ConnectorsScreen.tsx")).not.toContain("mobile.connectors.suggested");
     expect(src("connectors/ConnectSheet.tsx")).toContain(
       't(modeKey(org, "mobile.connectors.adminsOnly"), { org: org?.name ?? "" })',
     );
