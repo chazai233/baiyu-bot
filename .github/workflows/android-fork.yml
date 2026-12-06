@@ -74,6 +74,7 @@ jobs:
       - name: Signing key
         id: key
         env:
+          GH_TOKEN: ${{ github.token }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -92,6 +93,12 @@ jobs:
           fi
           dir="$HOME/.fork-signing"
           if [ ! -f "$dir/upload.keystore" ]; then
+            # The Actions cache drops what nobody used for 7 days: once an APK is out, a new key would make the
+            # next one refuse to install over it, so stop and ask for the repository's secrets instead.
+            if [ -n "$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=1" -q '.[0].id')" ]; then
+              echo "::error::No signing key: set the ANDROID_KEYSTORE_* and ANDROID_KEY_* secrets (the cached key is gone, and a new one would not install over the released APKs)."
+              exit 1
+            fi
             mkdir -p "$dir"
             openssl rand -hex 24 > "$dir/password"
             keytool -genkeypair -noprompt -storetype PKCS12 -keystore "$dir/upload.keystore" \
