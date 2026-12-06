@@ -233,7 +233,6 @@ export {
   type FilterOption,
 } from "./components/FilterChip";
 export { FilterMenu, type FilterMenuChip } from "./components/FilterMenu";
-export { FoldRow } from "./components/FoldRow";
 export { GroupHeading } from "./components/GroupHeading";
 export { type Hosting, HostingScene, type Place, PlaceScene } from "./components/HostingScene";
 export { HintLine, type HintLineProps, InfoHint, type InfoHintProps } from "./components/InfoHint";
@@ -344,7 +343,7 @@ export {
   RecurrencePicker,
   type RecurrencePickerProps,
 } from "./components/RecurrencePicker";
-export { RoleMark } from "./components/RoleMark";
+export { KindMark, RoleMark } from "./components/RoleMark";
 export {
   BrowserMark,
   type BrowserPixelKind,
@@ -377,8 +376,7 @@ export {
   SettingNote,
   SettingRow,
   type SettingRowProps,
-  SettingsMore,
-  SettingsSection,
+  SettingRows,
 } from "./components/Settings";
 export { SettingsPath } from "./components/SettingsPath";
 export {

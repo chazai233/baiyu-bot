@@ -291,7 +291,7 @@
   },
   "new": {
     "title": "Yeni",
-    "chat": "Şununla sohbet…",
+    "chat": "Şununla sohbet",
     "name": "Ad",
     "channelFine": "Bir ekip ya da konu için.",
     "channelPersonal": "Grup sohbeti",
@@ -1037,8 +1037,9 @@
     "title": "Ara",
     "short": "Ara",
     "recent": "Son kullanılanlar",
-    "placeholder": "Sohbet, ajan, mesaj arayın",
+    "placeholder": "Kişi, ajan, mesaj arayın",
     "actions": "İşlemler",
+    "people": "Kişiler",
     "agents": "Ajanlar",
     "conversations": "Sohbetler",
     "messages": "Mesajlar",
@@ -1341,7 +1342,11 @@
       "unmute": "Sesi aç",
       "fullscreen": "Tam ekran",
       "open": "Aç",
-      "cantPlay": "Bu video bu telefonda oynatılamıyor."
+      "cantPlay": "Bu video bu telefonda oynatılamıyor.",
+      "at": "{{time}} / {{length}}",
+      "playing": "Oynatılıyor",
+      "paused": "Duraklatıldı",
+      "ended": "Bitti"
     },
     "talk": {
       "hint": {
@@ -1374,7 +1379,7 @@
       "canceled": "İptal edildi"
     },
     "columnEmpty": "Şimdilik burada bir şey yok.",
-    "commentHere": "Yorum yazın…",
+    "commentHere": "Yorum yazın",
     "state": {
       "running": "Çalışıyor",
       "waiting": "Sizi bekliyor",
@@ -3351,6 +3356,7 @@
     "keyFallbackHint": "Son hesaptan sonra ajanlar, kullanım başına ücretlendirilen çalışma alanı API anahtarıyla devam eder. Görevler hiçbir zaman anahtara geçmez.",
     "keyFallbackLocked": "Bunu yalnızca bir yönetici değiştirir.",
     "limits": "Sınırlar",
+    "usage": "Ajana göre kullanım",
     "permissions": "İzinler",
     "manage": "Yönet",
     "manageSub": "Yeniden adlandır, tekrar giriş yap, kaldır",

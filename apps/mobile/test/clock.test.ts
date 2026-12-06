@@ -63,22 +63,56 @@ test("one timer for many listeners", () => {
   expect(f.count).toBe(0);
 });
 
-test("a hold stops the clock until every hold is released (a list scrolling, a screen sliding in)", () => {
+test("a hold stops the clock until every hold is released (a screen sliding in)", () => {
   const f = fakeTimers();
   const clock = createFrameClock(25, f.timers);
   clock.subscribe(() => {});
-  const scrolling = clock.hold();
+  clock.subscribe(() => {}, true);
   const sliding = clock.hold();
-  expect(f.count).toBe(0);
-  scrolling();
-  // Released twice counts once: the slide still holds it.
-  scrolling();
+  const again = clock.hold();
   expect(f.count).toBe(0);
   sliding();
+  // Released twice counts once: the other slide still holds it.
+  sliding();
+  expect(f.count).toBe(0);
+  again();
   expect(f.count).toBe(1);
   // The app's own pause still wins over no holds.
   clock.setPaused(true);
   expect(f.count).toBe(0);
+});
+
+test("a list moving holds the idle faces, never an agent at work", () => {
+  const f = fakeTimers();
+  const clock = createFrameClock(25, f.timers);
+  const idle: number[] = [];
+  const working: number[] = [];
+  clock.subscribe((t) => idle.push(t));
+  const stopWork = clock.subscribe((t) => working.push(t), true);
+  const scrolling = clock.holdIdle();
+  f.advance(1000);
+  expect(idle).toEqual([]);
+  expect(working).toEqual([1]);
+  scrolling();
+  // Released twice counts once.
+  scrolling();
+  f.advance(1000);
+  expect(idle).toEqual([2]);
+  expect(working).toEqual([1, 2]);
+  // Only idle faces listening: a list moving stops the timer itself.
+  stopWork();
+  clock.holdIdle();
+  expect(f.count).toBe(0);
+  // A screen sliding in holds the ones at work too.
+  clock.subscribe((t) => working.push(t), true);
+  expect(f.count).toBe(1);
+  const sliding = clock.hold();
+  expect(f.count).toBe(0);
+  sliding();
+  expect(f.count).toBe(1);
+  const live = readFileSync(join(import.meta.dir, "../src/agent/live.tsx"), "utf8");
+  expect(live).toContain("if (!release.current) release.current = frameClock.holdIdle();");
+  expect(live).toContain("if (!slideRelease) slideRelease = frameClock.hold();");
 });
 
 test("this fork's faces are pictures: decoded at the size shown on Android, and the engine's frame kept for the Live Activity", () => {
@@ -87,7 +121,7 @@ test("this fork's faces are pictures: decoded at the size shown on Android, and 
   expect(src).toContain('export { agentFrame } from "./frame";');
 });
 
-test("living faces wait for the launch; a sticker's frames reach its canvas with no render of its own", () => {
+test("living faces wait for the launch, and a sticker's frames reach its canvas with no render of its own", () => {
   const live = readFileSync(join(import.meta.dir, "../src/agent/live.tsx"), "utf8");
   expect(live).toContain("const FACES_WAKE_MS = 1500;");
   expect(live).toMatch(/afterLaunch\(\(\) => \{\s*setTimeout\(\(\) => \{\s*facesAwake = true;/);
@@ -99,16 +133,20 @@ test("living faces wait for the launch; a sticker's frames reach its canvas with
   expect(sticker).toContain("let step = firstStep.current;");
 });
 
-test("whether living things hold still is told at once and on each change, listened to or not", () => {
+test("whether an agent at work holds still is told at once and on each change, listened to or not", () => {
   const f = fakeTimers();
   const clock = createFrameClock(25, f.timers);
   const seen: boolean[] = [];
   const off = clock.watchStill((still) => seen.push(still));
   expect(seen).toEqual([false]);
-  const scrolling = clock.hold();
-  const sliding = clock.hold();
+  // A list moving never holds it.
+  const scrolling = clock.holdIdle();
+  expect(seen).toEqual([false]);
   scrolling();
+  const sliding = clock.hold();
+  const again = clock.hold();
   sliding();
+  again();
   clock.setPaused(true);
   clock.setPaused(true);
   clock.setPaused(false);
@@ -118,8 +156,8 @@ test("whether living things hold still is told at once and on each change, liste
   off();
   clock.hold();
   expect(seen).toHaveLength(5);
-  // The UI thread's mirror of it, read by the orbit's clock on each frame.
+  // The UI thread's mirror of it, read by the aura's clock on each frame.
   const live = readFileSync(join(import.meta.dir, "../src/agent/live.tsx"), "utf8");
-  expect(live).toContain("export const livingStill = makeMutable(false);");
-  expect(live).toContain("if (livingStill.value !== still) livingStill.value = still;");
+  expect(live).toContain("export const workStill = makeMutable(false);");
+  expect(live).toContain("if (workStill.value !== still) workStill.value = still;");
 });

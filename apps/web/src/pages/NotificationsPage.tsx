@@ -74,6 +74,7 @@ import {
   MenuItem,
   MenuRadioGroup,
   MenuSeparator,
+  MoreMenu,
   modKey,
   PageHeader,
   PlanStrip,
@@ -91,7 +92,7 @@ import { ApprovalGroupAsk } from "@/components/ApprovalAsk";
 import { ApprovalRead } from "@/components/ApprovalRead";
 import { useConnectAi } from "@/components/connect-ai-context";
 import { DeviceNoticeActions, deviceNoticeLine } from "@/components/devices/DeviceNotice";
-import { ErrorState, LoadingCards } from "@/components/Loading";
+import { ErrorState, LoadingCards, LoadingList } from "@/components/Loading";
 import { useNotificationHref, useNotificationOpener } from "@/components/NotificationOpen";
 import { type Dir, Face, Headline, joinerOf, nameOf, SystemFace, sayWords } from "@/components/NotificationParts";
 import { useOrg } from "@/components/org-context";
@@ -833,21 +834,7 @@ function ItemMenu({ n, h, busy }: { n: AppNotification; h: RowHandlers; busy: bo
   const times = snoozeTimes();
   const day = (d: Date) => new Intl.DateTimeFormat(i18n.language, { weekday: "short" }).format(d);
   return (
-    <Menu
-      align="end"
-      label={t("notifications.actions")}
-      trigger={
-        <Button
-          variant="ghost"
-          size="sm"
-          iconOnly
-          icon="more"
-          className="ib-read__more"
-          aria-label={t("notifications.actions")}
-          title={t("notifications.actions")}
-        />
-      }
-    >
+    <MoreMenu label={t("notifications.actions")} className="ib-read__more">
       <MenuItem icon="external" hint="↵" onSelect={() => h.onOpen(n)}>
         {t("notifications.open")}
       </MenuItem>
@@ -884,7 +871,7 @@ function ItemMenu({ n, h, busy }: { n: AppNotification; h: RowHandlers; busy: bo
           </MenuItem>
         </>
       )}
-    </Menu>
+    </MoreMenu>
   );
 }
 
@@ -1780,7 +1767,7 @@ export function NotificationsPage({
 
         {requestsView ? (
           <>
-            {approvals.isPending && <LoadingCards count={3} />}
+            {approvals.isPending && <LoadingList count={3} />}
             {approvals.isSuccess && decided.length === 0 && (
               <EmptyState size="panel">{t("notifications.noneRequests")}</EmptyState>
             )}
@@ -1799,7 +1786,7 @@ export function NotificationsPage({
           </>
         ) : (
           <Refreshing busy={list.isPlaceholderData} label={t("common.loading")}>
-            {list.isPending && <LoadingCards count={3} />}
+            {list.isPending && <LoadingList count={3} />}
             {list.isError && !list.data && <ErrorState error={list.error} onRetry={() => void list.refetch()} />}
             {list.isSuccess && items.length === 0 && (
               <EmptyState

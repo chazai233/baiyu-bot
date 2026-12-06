@@ -33,6 +33,7 @@ import {
 } from "@/features/onboarding/draft";
 import { ServerDownPanel, useServerDown } from "@/features/server/ServerDown";
 import { ScreenError } from "@/features/shared/ScreenError";
+import { useAnalytics } from "@/lib/analytics";
 import { startupRequestCount } from "@/lib/api";
 import { catchGlobalErrors, setErrorScope, startErrorReports } from "@/lib/error-reports";
 import { keepLastCrash } from "@/lib/last-crash";
@@ -122,6 +123,8 @@ function Gate() {
   const userId = me.data?.userId;
   const orgId = org.state?.orgId;
   useEffect(() => setErrorScope({ orgId, userId }), [orgId, userId]);
+  // Product analytics where the server collects (ADR 0274): each screen by its route's template.
+  useAnalytics();
   const accountDeletion = ready && signedIn ? me.data?.deletion : undefined;
   // A workspace being deleted opens as ever, read-only, under its notice (ADR 0088 §7): only a suspension covers it.
   const suspended = ready && signedIn && org.state ? suspendedOf(org.state.orgs, org.state.orgId) : null;

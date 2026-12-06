@@ -135,6 +135,7 @@ export const RESET_ERASES = [
   "agent_groups",
   "agent_learning_days",
   "agent_notebook_versions",
+  "agent_quality_weeks",
   "agent_questions",
   "agent_repositories",
   "agent_run_steps",
@@ -245,6 +246,7 @@ export const RESET_ERASES = [
   "wiki_page_reads",
   "wiki_page_versions",
   "wiki_pages",
+  "workspace_kpis",
 ] as const;
 
 /**

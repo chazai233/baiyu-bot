@@ -9,6 +9,7 @@ import {
   ApprovalCard,
   BulkBar,
   Button,
+  Card,
   CloseButton,
   DetailsDialog,
   Dialog,
@@ -23,6 +24,8 @@ import {
   MoreMenu,
   Section,
   SettingRow,
+  SettingRows,
+  Switch,
   useSelection,
 } from "../src";
 
@@ -91,6 +94,7 @@ describe("dismissing a dialog (G3)", () => {
           discardChanges: "Descartar as alterações?",
           discard: "Descartar",
           keepEditing: "Continuar editando",
+          about: (label) => `Sobre ${label}`,
         }}
       >
         <Dialog open onOpenChange={() => {}} title="Nova tarefa" unsaved>
@@ -231,6 +235,39 @@ describe("Section, SettingRow and the one fold", () => {
     expect(row.lastElementChild?.className).toBe("ac-setrow__under");
   });
 
+  test("a setting row with a switch is its label; one that opens is a button with a chevron; a value before the end", () => {
+    let on = false;
+    render(
+      <Card>
+        <SettingRows>
+          <SettingRow id="beep" title="Sounds" hint="Plays a sound for each new message" status="Off on this computer">
+            <Switch checked={on} onCheckedChange={(v) => (on = v)} />
+            <Button size="sm">Test</Button>
+          </SettingRow>
+          <SettingRow title="Email" status="ada@example.com" hint="Never shown on a row that opens" onOpen={() => {}} />
+          <SettingRow title="Plan" value="Team" nested>
+            <Button size="sm">Change</Button>
+          </SettingRow>
+        </SettingRows>
+      </Card>,
+    );
+    const [toggle, open, plan] = [...document.querySelectorAll<HTMLElement>(".ac-setrows > .ac-setrow")];
+    expect(toggle?.classList.contains("ac-setrow--toggle")).toBe(true);
+    const sw = body().getByRole("switch");
+    expect(sw.id).toBe("beep-switch");
+    expect(sw.getAttribute("aria-describedby")).toBe("beep-help beep-status");
+    expect(body().getByRole("button", { name: "About Sounds" })).toBeTruthy();
+    fireEvent.click(toggle?.querySelector("label.ac-setrow__hit") as HTMLElement);
+    expect(on).toBe(true);
+    expect(open?.tagName).toBe("BUTTON");
+    expect(open?.querySelector(".ac-setrow__chevron")).toBeTruthy();
+    expect(open?.querySelector(".ac-hint")).toBeNull();
+    expect(plan?.classList.contains("ac-setrow--nested")).toBe(true);
+    expect([...(plan?.querySelector(".ac-setrow__end")?.children ?? [])].map((c) => c.className.split(" ")[0])).toEqual(
+      ["ac-setrow__value", "ac-btn"],
+    );
+  });
+
   test("the fold is closed by default, with Back to defaults inside it", () => {
     let reset = 0;
     render(
@@ -296,15 +333,11 @@ describe("BulkBar and useSelection", () => {
 });
 
 describe("the one automatic line, and the approval's one row", () => {
-  test("a talk line says who asked whom, with a state word only while it isn't done", () => {
-    render(
-      <EventPill variant="talk" mark={<span>faces</span>} state={{ label: "esperando você", tone: "waiting" }}>
-        Lodi perguntou à Nina
-      </EventPill>,
-    );
+  test("a line with no mark is its sentence alone (a talk line's faces stand by their names)", () => {
+    render(<EventPill>Lodi ⇄ Nina</EventPill>);
     const pill = document.querySelector(".ac-eventpill") as HTMLElement;
-    expect(pill.classList.contains("ac-eventpill--talk")).toBe(true);
-    expect(pill.querySelector(".ac-eventpill__state--waiting")?.textContent).toBe("esperando você");
+    expect(pill.querySelector(".ac-eventpill__mark")).toBeNull();
+    expect(pill.querySelector(".ac-eventpill__text")?.textContent).toBe("Lodi ⇄ Nina");
   });
 
   test("an approval's ⋯ sits in its one row of actions", () => {
@@ -354,6 +387,7 @@ describe("worst cases", () => {
           discardChanges: "Änderungen verwerfen?",
           discard: "Verwerfen",
           keepEditing: "Weiter bearbeiten",
+          about: (label) => `Über ${label}`,
         }}
       >
         <Dialog
@@ -408,13 +442,7 @@ describe("worst cases", () => {
   test("a bulk bar with a long count and long actions, and a talk line with long names", () => {
     render(
       <>
-        <EventPill
-          variant="talk"
-          mark={<span style={{ display: "inline-block", width: 18, height: 18 }} />}
-          state={{ label: "wartet auf dich", tone: "waiting" }}
-        >
-          Maximilian-Alexander fragte Wolfeschlegelsteinhausen-Bergmann
-        </EventPill>
+        <EventPill>Maximilian-Alexander ⇄ Wolfeschlegelsteinhausen-Bergmann</EventPill>
         <BulkBar
           label="Ausgewählte Unterhaltungen"
           count="12.480 ausgewählt"

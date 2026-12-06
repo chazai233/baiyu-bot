@@ -312,7 +312,7 @@ export const featureKeysPtBR = {
   },
   new: {
     title: "Novo",
-    chat: "Conversa com…",
+    chat: "Conversa com",
     name: "Nome",
     channelFine: "Para um time ou assunto.",
     channelPersonal: "Conversa em grupo",
@@ -1091,8 +1091,10 @@ export const featureKeysPtBR = {
     title: "Buscar",
     short: "Buscar",
     recent: "Recentes",
-    placeholder: "Buscar conversas, agentes, mensagens",
+    placeholder: "Buscar pessoas, agentes, mensagens",
     actions: "Ações",
+    /** The workspace's people whose name or handle has the words; a tap opens the DM with them. */
+    people: "Pessoas",
     agents: "Agentes",
     conversations: "Conversas",
     messages: "Mensagens",
@@ -1411,6 +1413,10 @@ export const featureKeysPtBR = {
       fullscreen: "Tela cheia",
       open: "Abrir",
       cantPlay: "Este vídeo não toca neste celular.",
+      at: "{{time}} de {{length}}",
+      playing: "Tocando",
+      paused: "Pausado",
+      ended: "Terminou",
     },
     talk: {
       hint: {
@@ -1443,7 +1449,7 @@ export const featureKeysPtBR = {
       canceled: "Canceladas",
     },
     columnEmpty: "Nada aqui por enquanto.",
-    commentHere: "Comentar…",
+    commentHere: "Comentar",
     state: {
       running: "Trabalhando",
       waiting: "Esperando você",
@@ -3468,6 +3474,7 @@ export const featureKeysPtBR = {
       "Depois da última conta, os agentes seguem pela chave de API do workspace, que cobra por uso. Missões nunca passam para a chave.",
     keyFallbackLocked: "Só um admin muda isto.",
     limits: "Limites",
+    usage: "Uso por agente",
     permissions: "Permissões",
     manage: "Gerenciar",
     manageSub: "Renomear, entrar de novo, excluir",

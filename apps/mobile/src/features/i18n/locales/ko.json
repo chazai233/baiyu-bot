@@ -282,7 +282,7 @@
   },
   "new": {
     "title": "새로 만들기",
-    "chat": "채팅할 상대…",
+    "chat": "채팅할 상대",
     "name": "이름",
     "channelFine": "팀이나 주제별로.",
     "channelPersonal": "그룹 대화",
@@ -959,8 +959,9 @@
     "title": "검색",
     "short": "검색",
     "recent": "최근",
-    "placeholder": "채팅, 에이전트, 메시지 검색",
+    "placeholder": "사람, 에이전트, 메시지 검색",
     "actions": "작업",
+    "people": "사람",
     "agents": "에이전트",
     "conversations": "채팅",
     "messages": "메시지",
@@ -1258,7 +1259,11 @@
       "unmute": "음소거 해제",
       "fullscreen": "전체 화면",
       "open": "열기",
-      "cantPlay": "이 동영상은 이 휴대폰에서 재생할 수 없습니다."
+      "cantPlay": "이 동영상은 이 휴대폰에서 재생할 수 없습니다.",
+      "at": "{{length}} 중 {{time}}",
+      "playing": "재생 중",
+      "paused": "일시 정지됨",
+      "ended": "재생 끝남"
     },
     "talk": {
       "hint": {
@@ -1291,7 +1296,7 @@
       "canceled": "취소됨"
     },
     "columnEmpty": "지금은 아무것도 없어요.",
-    "commentHere": "댓글…",
+    "commentHere": "댓글",
     "state": {
       "running": "작업 중",
       "waiting": "내 확인 대기",
@@ -3213,6 +3218,7 @@
     "keyFallbackHint": "마지막 계정 다음에는 사용량만큼 청구되는 워크스페이스 API 키로 이어갑니다. 미션은 키로 넘어가지 않아요.",
     "keyFallbackLocked": "관리자만 변경할 수 있어요.",
     "limits": "한도",
+    "usage": "에이전트별 사용량",
     "permissions": "권한",
     "manage": "관리",
     "manageSub": "이름 변경, 다시 로그인, 삭제",

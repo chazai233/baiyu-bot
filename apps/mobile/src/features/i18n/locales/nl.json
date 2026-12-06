@@ -291,7 +291,7 @@
   },
   "new": {
     "title": "Nieuw",
-    "chat": "Gesprek met…",
+    "chat": "Gesprek met",
     "name": "Naam",
     "channelFine": "Voor een team of een onderwerp.",
     "channelPersonal": "Groepsgesprek",
@@ -1037,8 +1037,9 @@
     "title": "Zoeken",
     "short": "Zoeken",
     "recent": "Recent",
-    "placeholder": "Zoek gesprekken, agents, berichten",
+    "placeholder": "Zoek mensen, agents, berichten",
     "actions": "Acties",
+    "people": "Mensen",
     "agents": "Agents",
     "conversations": "Gesprekken",
     "messages": "Berichten",
@@ -1341,7 +1342,11 @@
       "unmute": "Geluid aan",
       "fullscreen": "Volledig scherm",
       "open": "Openen",
-      "cantPlay": "Deze video kan niet op deze telefoon worden afgespeeld."
+      "cantPlay": "Deze video kan niet op deze telefoon worden afgespeeld.",
+      "at": "{{time}} van {{length}}",
+      "playing": "Speelt af",
+      "paused": "Gepauzeerd",
+      "ended": "Afgelopen"
     },
     "talk": {
       "hint": {
@@ -1374,7 +1379,7 @@
       "canceled": "Geannuleerd"
     },
     "columnEmpty": "Hier is nu niets.",
-    "commentHere": "Reageren…",
+    "commentHere": "Reageren",
     "state": {
       "running": "Aan het werk",
       "waiting": "Wacht op jou",
@@ -3351,6 +3356,7 @@
     "keyFallbackHint": "Na het laatste account gaan de agents verder met de API-sleutel van de workspace, die per gebruik betaald wordt. Missies stappen nooit over op de sleutel.",
     "keyFallbackLocked": "Alleen een admin wijzigt dit.",
     "limits": "Limieten",
+    "usage": "Gebruik per agent",
     "permissions": "Rechten",
     "manage": "Beheren",
     "manageSub": "Hernoemen, opnieuw inloggen, verwijderen",

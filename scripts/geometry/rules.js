@@ -55,7 +55,8 @@
     const el = worded(labelOrEl);
     const classes = (typeof el.className === "string" ? el.className : (el.className?.baseVal ?? ""))
       .split(/\s+/)
-      .filter((c) => c && !/^(ac-captop|ac-iconline|ac-actrow|ac-tail|is-|has-)/.test(c))
+      // A dialog's size (`ac-dialog--sm`) is its width, not what it is: a dialog keeps its name whatever its size.
+      .filter((c) => c && !/^(ac-captop|ac-iconline|ac-actrow|ac-tail|is-|has-)|^ac-dialog--(sm|md|lg|full)$/.test(c))
       .slice(0, 3);
     return el.tagName.toLowerCase() + classes.map((c) => `.${c}`).join("");
   };
@@ -698,10 +699,22 @@
             const ks = style(k);
             return (k.textContent ?? "").trim() && ks.display !== "inline" && ks.float === "none";
           });
+          // A turned box (a card wiggling while the board is arranged) turns its rows with it: their screen rectangles
+          // then cross at the corners. Measured in the box's own untransformed space they stand as laid out.
+          const turned = s.transform !== "none";
+          const boxOf = (k) =>
+            turned && k.offsetParent === el
+              ? {
+                  left: k.offsetLeft,
+                  top: k.offsetTop,
+                  right: k.offsetLeft + k.offsetWidth,
+                  bottom: k.offsetTop + k.offsetHeight,
+                }
+              : k.getBoundingClientRect();
           for (let i = 0; i < kids.length; i++) {
             for (let j = i + 1; j < kids.length; j++) {
-              const a = kids[i].getBoundingClientRect();
-              const b = kids[j].getBoundingClientRect();
+              const a = boxOf(kids[i]);
+              const b = boxOf(kids[j]);
               const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
               const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
               const pulled = [kids[i], kids[j]].some(
@@ -880,14 +893,17 @@
         const kids = flow(el);
         for (let i = 1; i < kids.length; i++) {
           const gap = kids[i].getBoundingClientRect().top - kids[i - 1].getBoundingClientRect().bottom;
-          if (Math.abs(gap - want) > GAP_DIFF)
+          // Sections stand 24 apart wherever they are (the kit's `Section`), more than the parts of a form.
+          const sections =
+            kids[i].matches(".ac-section:not(.ac-section--divider)") && kids[i - 1].matches(".ac-section");
+          if (Math.abs(gap - (sections ? 24 : want)) > GAP_DIFF)
             out.push({
               rule: "stack",
               node: kids[i],
               el: `${sig(kids[i - 1])} + ${sig(kids[i])}`,
               box: sig(el),
               px: +gap.toFixed(1),
-              want,
+              want: sections ? 24 : want,
               text: words(kids[i]),
             });
         }
@@ -904,18 +920,23 @@
       const GAP = 8;
       // An inline position is a test's own stand-in for a narrow window, not the app's layout. A live file's docked
       // conversation is a column of the work area beside the file's page, with no scrim, never over it (ADR 0199).
-      // A live file opened from a channel (.lf-side) is the same kind of docked card beside the channel.
-      for (const pane of document.querySelectorAll(".thread-panel:not([style], .lf-talk, .lf-side)")) {
+      // One opened from a dialog (a file over the viewer) hangs inside it and floats over the dialog's box, its scrim
+      // dimming only the dialog: the dialog is its frame there, the window everywhere else. A file opened from a
+      // conversation (`.lf-sheet`) is centered in the viewer's frame instead, 16 from every edge.
+      for (const pane of document.querySelectorAll(".thread-panel:not([style], .lf-talk)")) {
         if (!seen(pane)) continue;
         const a = pane.getBoundingClientRect();
-        const gaps = { Top: a.top - GAP, Right: innerWidth - a.right - GAP, Bottom: innerHeight - a.bottom - GAP };
-        if (a.left < GAP) gaps.Left = a.left - GAP;
+        const host = pane.parentElement?.closest(".ac-details");
+        const f = host ? host.getBoundingClientRect() : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+        const centered = pane.matches(".lf-sheet");
+        const gap = centered ? 16 : GAP;
+        const gaps = { Top: a.top - f.top - gap, Right: f.right - a.right - gap, Bottom: f.bottom - a.bottom - gap };
+        if (centered || a.left - f.left < gap) gaps.Left = a.left - f.left - gap;
         const before = pane.previousElementSibling;
         const scrim = before?.matches(".thread-panel__scrim") ? before : null;
         const s = scrim?.getBoundingClientRect();
-        const off = s
-          ? Math.abs(s.left) + Math.abs(s.top) + Math.abs(innerWidth - s.right) + Math.abs(innerHeight - s.bottom)
-          : Number.POSITIVE_INFINITY;
+        const edges = s && [s.left - f.left, s.top - f.top, f.right - s.right, f.bottom - s.bottom];
+        const off = edges ? edges.reduce((sum, px) => sum + Math.abs(px), 0) : Number.POSITIVE_INFINITY;
         if (off > 2)
           out.push({ rule: "floating", node: scrim ?? pane, el: sig(scrim ?? pane), box: sig(pane), side: "Scrim" });
         for (const [side, px] of Object.entries(gaps)) {
@@ -2477,106 +2498,11 @@
       }
     },
     /**
-     * The glyphs on a list's row tiles (`.settings-row__icon` with a surface of its own: a face or a maker's mark brings
-     * its own tile) are one size, within 1px: a brand's logo drawn on that tile takes the box of the kit's glyphs beside
-     * it, never a tile of its own inside the tile. A glyph is the tile's one svg, or its one masked mark.
-     */
-    tileglyph(out) {
-      const lists = new Map();
-      for (const tile of document.body.querySelectorAll(".settings-row__icon")) {
-        if (!seen(tile) || !hasSurface(style(tile))) continue;
-        const ink = [...tile.querySelectorAll("*")].filter(
-          (el) =>
-            seen(el) &&
-            (el.tagName.toLowerCase() === "svg"
-              ? !el.parentElement.closest("svg")
-              : !el.closest("svg") && (style(el).maskImage || style(el).webkitMaskImage || "none") !== "none"),
-        );
-        if (ink.length !== 1) continue;
-        const list = tile.closest(".settings-row, li")?.parentElement ?? tile.parentElement;
-        lists.set(list, [...(lists.get(list) ?? []), ink[0]]);
-      }
-      for (const [list, glyphs] of lists) {
-        const sizes = glyphs.map((g) => g.getBoundingClientRect()).map((r) => [r.width, r.height]);
-        const count = (a) => sizes.filter((b) => Math.abs(a[0] - b[0]) <= 1 && Math.abs(a[1] - b[1]) <= 1).length;
-        const usual = sizes.reduce((best, a) => (count(a) > count(best) ? a : best), sizes[0]);
-        glyphs.forEach((g, i) => {
-          const [w, h] = sizes[i];
-          const px = Math.max(Math.abs(w - usual[0]), Math.abs(h - usual[1]));
-          if (px > 1) out.push({ rule: "tileglyph", node: g, el: sig(g), box: sig(list), px: +px.toFixed(1) });
-        });
-      }
-    },
-    /**
-     * A settings row's one button (its end's last element) sits on the row's name's line, its middle within that line's
-     * box, and ends at the row's end, within 1px. Under the name only when the name's longest word, the gap and the
-     * end can't share the line, and then still at the row's end. In a button row (`.settings-row--button`), the state
-     * line under the name starts where the name's words do, within 1px, never under the row's icon.
-     */
-    endline(out) {
-      const firstLine = (el) => {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        return [...range.getClientRects()].find((r) => r.width > 0);
-      };
-      for (const row of document.body.querySelectorAll(".settings-row:not(.settings-row--acts)")) {
-        const label = row.querySelector(".settings-row__label");
-        if (!label || !seen(row)) continue;
-        const line = firstLine(label);
-        if (!line) continue;
-        const status = row.matches(".settings-row--button")
-          ? row.querySelector(":scope > .settings-row__text > .settings-row__status")
-          : null;
-        const from = status && seen(status) ? firstLine(status) : null;
-        if (from && Math.abs(from.left - line.left) > 1)
-          out.push({
-            rule: "endline",
-            node: status,
-            el: sig(status),
-            box: sig(row),
-            text: words(label),
-            side: "status",
-            px: +(from.left - line.left).toFixed(1),
-          });
-        const end = [...row.children].find((c) => c.matches(".settings-row__end"));
-        const btn = end?.lastElementChild;
-        if (!btn?.matches(".ac-btn") || !seen(btn)) continue;
-        const s = style(row);
-        const r = row.getBoundingClientRect();
-        const right = r.right - parseFloat(s.borderRightWidth) - parseFloat(s.paddingRight);
-        const b = btn.getBoundingClientRect();
-        // What ends the row: from the end's first element (a value before the button) to the button.
-        const group = b.right - end.firstElementChild.getBoundingClientRect().left;
-        const mid = (b.top + b.bottom) / 2;
-        const base = { rule: "endline", node: btn, el: sig(btn), box: sig(row), text: words(label) };
-        const short = right - parseFloat(style(end).paddingRight) - b.right;
-        if (Math.abs(short) > 1) {
-          out.push({ ...base, side: "end", px: +short.toFixed(1) });
-          continue;
-        }
-        if (mid >= line.top - 1 && mid <= line.bottom + 1) continue;
-        // The name's narrowest: its longest word, and the room its ⓘ keeps after it.
-        const name = label.closest(".ac-hintline") ?? label;
-        let word = 0;
-        const walk = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
-        for (let node = walk.nextNode(); node; node = walk.nextNode())
-          for (const m of node.data.matchAll(/\S+/g)) {
-            const w = document.createRange();
-            w.setStart(node, m.index);
-            w.setEnd(node, m.index + m[0].length);
-            word = Math.max(word, w.getBoundingClientRect().width);
-          }
-        const need = word + parseFloat(style(name).paddingRight) + parseFloat(s.columnGap) + group;
-        if (right - name.getBoundingClientRect().left >= need + 1)
-          out.push({ ...base, side: "under", px: +(mid - line.bottom).toFixed(1) });
-      }
-    },
-    /**
      * A wrapping row keeps one start edge: when one of its lines starts at the row's start with room to spare, no other
      * line is pushed away from it, by an auto margin (a time left, a status floating at the end under buttons) or by
      * the row ending its lines at the end (buttons under "Mudar quando perguntar"). A line set in by a fixed margin (an
      * outcome on its item's words) and rows that end or centre every line are left alone, and so is a control under
-     * words alone: a row's own control at its end (a settings row's switch, a member's role), as `endline` places it.
+     * words alone: a row's own control at its end (a settings row's switch, a member's role).
      */
     /**
      * A form's column filled: what stands in a dialog's body, its tools row (anything but a search and its filters), a
@@ -2632,11 +2558,11 @@
         if (!seen(el) || el.children.length > 2) continue;
         const text = words(el);
         if (!text || text.length > 24) continue;
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const tops = new Set(
-          [...range.getClientRects()].filter((r) => r.width > 0.5).map((r) => Math.round(r.top / 4)),
-        );
+        // Its words' lines only: a mark beside them (a wait's clock) is a box of its own height, not a line.
+        const tops = new Set();
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let t = walker.nextNode(); t; t = walker.nextNode())
+          for (const r of textRange(t).getClientRects()) if (r.width > 0.5) tops.add(Math.round(r.top / 4));
         if (tops.size > 1) out.push({ rule: "nowrapmeta", node: el, el: sig(el), text });
       }
     },
@@ -2698,7 +2624,9 @@
     closebtn(out) {
       const NAMED = /^(close|fechar|cerrar|fermer|schließen|chiudi)\b/i;
       for (const btn of document.querySelectorAll("button,[role=button]")) {
-        if (!seen(btn) || ownText(btn) || words(btn) || !btn.querySelector("svg")) continue;
+        // A toggle ("Fechar barra lateral" on the sidebar's button) opens as well as closes: not a close.
+        if (!seen(btn) || ownText(btn) || words(btn) || !btn.querySelector("svg") || btn.hasAttribute("aria-expanded"))
+          continue;
         const name = btn.getAttribute("aria-label") ?? btn.getAttribute("title") ?? "";
         if (!NAMED.test(name.trim())) continue;
         const base = { rule: "closebtn", node: btn, el: sig(btn) };
@@ -2781,8 +2709,8 @@
       };
       const control = (el) => el.matches(CONTROL) || !!el.querySelector(CONTROL);
       for (const row of document.body.querySelectorAll("*")) {
-        // A settings row's end (its value, its control) is `endline`'s: at the row's end, under the name or not.
-        if (!seen(row) || row.matches(".settings-row")) continue;
+        // A settings row's end (its value, its control) stays on the row's end side, under the words or not.
+        if (!seen(row) || row.matches(".ac-setrow")) continue;
         const s = style(row);
         if (!s.display.includes("flex") || s.flexDirection !== "row" || s.flexWrap !== "wrap" || s.direction === "rtl")
           continue;

@@ -31,7 +31,6 @@ import { channelRefsOf } from "@agenteschat/client/lib/channel-refs";
 import { type RunPosition, runAround } from "@agenteschat/client/lib/chat";
 import { mineOnRight } from "@agenteschat/client/lib/chat-look";
 import { choiceReplyLine, choiceReplyRows } from "@agenteschat/client/lib/choices";
-import type { RelayedAnswer } from "@agenteschat/client/lib/consult-group";
 import { spilledText } from "@agenteschat/client/lib/devices";
 import {
   CONTINUE_ERRORS,
@@ -145,7 +144,7 @@ import { useColors, useOrgId } from "../shared/hooks";
 import { agentLook } from "../shared/logic";
 import { ownsIn } from "../shared/owner";
 import { tapHaptic } from "../shared/parts";
-import { VoiceMessage } from "../voice/VoiceMessage";
+import { VOICE_MAX_W, VoiceMessage } from "../voice/VoiceMessage";
 import { FilesTextOnlyFix, ReceiptMark } from "./AgentReceipts";
 import { secretRequestOf } from "./ask-store";
 import { useBubbleCap } from "./bubble-cap";
@@ -183,12 +182,11 @@ import {
   rowFrame,
   workStepsOf,
 } from "./logic";
-import { liftedEdge, lookRows, plateInset, RowPartContext, useRhythm, useRowLook } from "./look";
+import { liftedEdge, lookRows, RowPartContext, useRhythm, useRowLook } from "./look";
 import { MessageText } from "./MessageText";
 import { aboveInset, QuoteAbove, QuotePlate } from "./QuoteLine";
 import { ReachLines } from "./ReachLines";
 import { Receipts } from "./Receipts";
-import { RelayQuote } from "./RelayQuote";
 import { type HeadOf, RoutineHead } from "./RoutineHead";
 import {
   useRowConsultsPart,
@@ -257,8 +255,6 @@ interface RowProps {
   /** The message it groups under, and whether that one shows its thread's link: what hangs under it ends the run. */
   above?: Message;
   aboveThread?: boolean;
-  /** Another agent's words it passes on (`relayedAnswers`): quoted at the top of its words. */
-  relay?: RelayedAnswer<Message> | undefined;
   meId: string | null;
   /** Its thread, when it is the root of one the conversation shows as a link. */
   thread?: ThreadInfo;
@@ -299,7 +295,6 @@ function RowBody({
   run: runAt = "solo",
   above,
   aboveThread = false,
-  relay,
 }: RowProps) {
   // The app's words, language and clock, read once for every row (`RowEnv`).
   const { t, language, when } = useRowEnv();
@@ -405,17 +400,11 @@ function RowBody({
     consulted,
     reached,
   );
-  // Work it handed over that reports here: its line under this reply says what the pair row would.
-  // The question whose answer it passes on is quoted with those words (`relay`), not in the pair's quote too.
-  const paired = consults.filter(
-    (c) => !m.handedWorks?.some((w) => w.handedBy?.consultationId === c.id) && c.id !== relay?.consultation.id,
-  );
-  const relayQuote = relay && !readOnly ? <RelayQuote relay={relay} channelId={m.channelId} /> : null;
-  // The agents it asked first: the web's slim row between hairlines, before the reply (its face and name again).
+  // Work it handed over that reports here: its line under this reply says what the talk line would.
+  const paired = consults.filter((c) => !m.handedWorks?.some((w) => w.handedBy?.consultationId === c.id));
+  // The agents it asked first: the talk line before the reply (its face and name again under it).
   const pairRow = isAgent && m.author.id && paired.length > 0;
-  const quoteAlone = relayQuote !== null && (!body || Boolean(choiceReply));
-  const quoteInWords = quoteAlone ? null : relayQuote;
-  const grouped = groupedIn && !quoteAlone && !pairRow;
+  const grouped = groupedIn && !pairRow;
   // A question to another agent (in their DM) carries the asking run: its work shows on that run's reply.
   const ownWork = isAgent && Boolean(m.agentRunId) && !meta?.consultation && !mediaAfter;
   const steps = ownWork ? workStepsOf(meta) : null;
@@ -528,9 +517,10 @@ function RowBody({
   );
   // A card in a row of its own under the same author's words stands as far off them as in the same row.
   const cardRow = !body && !media && postedCard;
-  // Settings it proposes, or a workspace action it asks for: their card (`SettingsProposals`).
+  // Settings it proposes, a workspace action it asks for or a rule to pick: their card (`SettingsProposals`).
   const actionKind = actionCardOf(meta)?.kind;
-  const settingsCard = actionKind === "settings_proposal" || actionKind === "workspace_action";
+  const settingsCard =
+    actionKind === "settings_proposal" || actionKind === "workspace_action" || actionKind === "rule_choice";
   // In bubbles every part of a message (a bubble, a card, its thread, its reactions) stands the one gap off the part
   // above it, as consecutive bubbles do, and so does a card in a row of its own: nothing joins closer, nothing stands
   // further. The other looks give a card more room under loose words (`CHAT_RHYTHM.card`).
@@ -590,6 +580,8 @@ function RowBody({
   const resolved = liveRef && !m.local && isPinnedSelection(liveRef.selection) ? resolvedOf(meta) : null;
   const myHandle = useRowMyHandle();
   const mentionsMe = !mine && rowMentionsMe(m, t, language, names, myHandle);
+  // The amber that marks a mention of me: never on a reminder, whose head ("For you") or tag already says it.
+  const tintsMe = mentionsMe && !reminder;
 
   // The cards it carries: above an agent's tools, which come last.
   const cards = (
@@ -935,9 +927,9 @@ function RowBody({
   // Someone else's bubble: the gray, lifted off a background; a mention of me tints it amber.
   const otherFill = lifted ? lift : c.bubble;
   const mentionFill = lifted ? mixHex(lift, c.amber, AMBER_TINT) : `${c.amber}21`;
-  const otherBubble = mentionsMe ? mentionFill : otherFill;
+  const otherBubble = tintsMe ? mentionFill : otherFill;
   // What is painted behind someone else's words, bottom first: the screen, then the bubble or a mention's tint.
-  const tinted = mentionsMe ? [c.bg, `${c.amber}${bubbled ? "21" : "17"}`] : null;
+  const tinted = tintsMe ? [c.bg, `${c.amber}${bubbled ? "21" : "17"}`] : null;
   const plainBehind = tinted ?? [bubbled ? c.bubble : c.bg];
   // A lifted bubble is solid: its own color is all there is behind its words.
   const behindWords = bubbled && lifted ? [otherBubble] : plainBehind;
@@ -1047,9 +1039,6 @@ function RowBody({
           <ConsultPairRow askerId={m.author.id} channelId={m.channelId} items={paired} />
         </View>
       ) : null}
-      {quoteAlone ? (
-        <View style={[plateInset(look, aboveInset(look)), { marginTop: rhythm.turn }]}>{relayQuote}</View>
-      ) : null}
       {liveRef ? (
         <View style={[styles.aboutAbove, { paddingLeft: aboveInset(look), marginTop: rowGap }]}>
           <MessageAbout liveRef={liveRef} messageId={m.id} />
@@ -1078,7 +1067,7 @@ function RowBody({
       >
         {/* A mention of me: a plate in the amber tint says it, with round corners, off the screen's edges and clear of
             the words (`mentionPlateFrame`); no accent bar on its left edge. In bubbles the bubble says it. */}
-        {mentionsMe && !inBubble ? (
+        {tintsMe && !inBubble ? (
           <View
             pointerEvents="none"
             style={[
@@ -1134,6 +1123,7 @@ function RowBody({
                           style={[
                             lookRows.bubble,
                             wide && styles.wideBubble,
+                            voiced && styles.voicedBubble,
                             THEIR_BUBBLE_CORNERS,
                             { backgroundColor: otherBubble },
                             bubbleEdge,
@@ -1147,7 +1137,6 @@ function RowBody({
                           ) : (
                             routineHead
                           )}
-                          {quoteInWords}
                           {quote ? <QuotePlate reply={quote} onJump={onQuote} /> : null}
                           {opener}
                           {words}
@@ -1160,18 +1149,16 @@ function RowBody({
                       <>
                         <View style={styles.compactLine}>
                           {who(false)}
-                          {!reportOpened && !opener && !quoteInWords ? words : null}
+                          {!reportOpened && !opener ? words : null}
                         </View>
-                        {quoteInWords}
                         {reportOpened}
                         {openerPart}
-                        {reportOpened || opener || quoteInWords ? words : null}
+                        {reportOpened || opener ? words : null}
                       </>
                     ) : (
                       <>
                         {nameLine && !askAlone ? who(false) : null}
                         {routineHead}
-                        {quoteInWords}
                         {pinLine}
                         {reportOpened}
                         {openerPart}
@@ -1769,6 +1756,9 @@ const styles = StyleSheet.create({
   ownBox: { overflow: "hidden" },
   // To the screen's margin past the room a bubble leaves at its end (`BUBBLES_END`), as far in as mine stands.
   wideBubble: { alignSelf: "stretch", marginRight: -(BUBBLES_END - BUBBLES_EDGE) },
+  // A voice note's bubble takes the column, up to the player's widest and the bubble's own sides: its words alone
+  // would leave the wave a few columns.
+  voicedBubble: { alignSelf: "stretch", maxWidth: VOICE_MAX_W + 28 },
   aboutAbove: { paddingRight: 16 },
   // A quote of the agents' talk with no words to sit in: on the words' column, as wide as a bubble's.
   avslot: { width: MSG_AVATAR, alignItems: "center", paddingTop: 2 },

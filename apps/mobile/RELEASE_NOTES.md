@@ -1,14 +1,15 @@
-Baiyu Bot v1.4.0 for Android (arm64, Android 7+). Installs over v1.3.0. Update the server to 0.1.26 first.
+Baiyu Bot v1.4.1 for Android (arm64, Android 7+). Signed with this fork's permanent key: uninstall an earlier
+Baiyu Bot once before installing; later versions install over this one. Update the server to 0.1.27 first.
 
-Brought up to date with agentes.chat's latest code (main of 2026-12-05, which matches server 0.1.26), keeping this
-fork's name, 3D agents, icons, launch splash and phone fixes:
+Up to date with agentes.chat's main of 2026-12-06 (server 0.1.27), keeping this fork's name, 3D agents, icons,
+launch splash and phone fixes:
 
-- New from upstream: customize Chats (which parts show, in what order); quote several passages into one message;
-  a task can come after another; the agent comments on its data in a balloon, with lighter charts and six new widget
-  formats; tasks and routines open with their own head; told at once when an AI account signs out or is put on hold;
-  bubbles with more room; Material 3 controls on Android, swipe rows included; error reports name the device and build.
-- A native server's saved Tailscale address keeps working after its port moves.
-- Kept from this fork: uploads keep their file names (Chinese names included); the Tailscale name fix on Android;
-  still skies and lighter agents on Android; hidden tabs frozen while away; the voice queue and sounds saved at once.
+- A video's controls come with a tap, on a shade that comes and goes with them.
+- A conversation opens at its end; an agent at work keeps moving while a list scrolls.
+- The line between two agents reads "Ada ⇄ Atlas"; approval cards keep one row of actions, the rest under ⋯.
+- One flow to add AI accounts and one place to manage them; a signed-out account has its own card.
+- An agent's week against its usual: one row on its owner's card when it drifts.
+- Settings pages on one kind of row; the swipe to You opens in about half the time.
+- Product analytics (ADR 0274) go only to your own server, which forwards nothing unless it is set up to.
 
-中文：同步官方最新代码（2026-12-05，与服务器 0.1.26 匹配，安装前请先把服务器升级到 0.1.26）。新增：自定义对话列表、一次引用多段、任务排队、智能体数据气泡和新的小组件、AI 账号掉线即时提醒、安卓 Material 3 控件（含滑动操作）、Tailscale 端口变化后地址仍可用等；保留摆鱼的名字、3D 形象、图标、启动页，以及中文文件名上传、安卓 Tailscale 域名修复和流畅度改动。
+中文：同步官方 2026-12-06 的代码（对应服务器 0.1.27，安装前先升级服务器）。这版换成摆鱼的正式签名密钥，需要先卸载旧版摆鱼再装一次，以后的版本都能直接覆盖安装。新增：视频控制条点一下才出现、对话打开即到最新消息、智能体间对话显示“Ada ⇄ Atlas”、审批卡片更简洁、AI 账号统一管理、智能体用量偏离提醒、设置页统一、滑到“你”页面更快。
