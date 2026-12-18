@@ -12,6 +12,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useReducedMotion, useTheme } from "@/ui/theme";
+import type { Gaze } from "./frame";
 import { useLivePaused } from "./live";
 import type { AgentLookInput } from "./looks";
 import { type AgentMode, agentLayout, framedByDefault, framedLayout, seedOf } from "./poses";
@@ -42,13 +43,20 @@ export interface AgentAvatarProps {
   bodyless?: boolean;
   /** The tile's corner radius (framed only). Default: 30% of the side. */
   radius?: number;
+  /** A member's still portrait beside photos: never in a tile. */
+  portrait?: boolean;
+  /** Unframed, what it stands on (upstream's flat agent picks its zz's ink by it; these pictures need none). */
+  ground?: "light" | "dark";
 }
 
-/** Up or down the screen. */
-export type Gaze = "up" | "down";
+/** Where the eyes go: up or down the screen, aside, at whoever holds the phone, or at a raised hand (`./frame`). */
+export type { Gaze } from "./frame";
 
-/** How far the eyes slide toward `gaze`, as a share of the picture's side. */
-const GAZE: Record<Gaze, number> = { up: -0.022, down: 0.022 };
+/**
+ * How far the eyes slide toward `gaze`, as a share of the picture's side. These pictures slide the eyes only up and
+ * down: aside, at the phone and at a hand they stay where they are.
+ */
+const GAZE: Record<Gaze, number> = { up: -0.022, down: 0.022, aside: 0, you: 0, hand: -0.022 };
 
 /** One beat of each way of moving, in milliseconds (there and back is two). */
 const BEAT: Record<AgentMode, number> = { idle: 1900, run: 380, think: 1500, rest: 2600, sleep: 2600 };
@@ -72,12 +80,13 @@ function AgentAvatarView({
   gaze,
   bodyless = false,
   radius,
+  portrait = false,
 }: AgentAvatarProps) {
   const reduced = useReducedMotion();
   const paused = useLivePaused();
   const { scheme, colors: c } = useTheme();
   const { t: tr } = useTranslation();
-  const tile = framed ?? framedByDefault(size);
+  const tile = !portrait && (framed ?? framedByDefault(size));
   const { color, eyes, accessory, id } = agent;
   const wears = accessory && accessory !== "none" ? ACCESSORIES[accessory] : undefined;
   const box = tile ? framedLayout(size, Boolean(wears)) : agentLayout(size, Boolean(wears));
@@ -198,6 +207,7 @@ export const AgentAvatar = memo(
     a.live === b.live &&
     a.name === b.name &&
     a.framed === b.framed &&
+    a.portrait === b.portrait &&
     a.expression === b.expression &&
     a.gaze === b.gaze &&
     a.bodyless === b.bodyless &&

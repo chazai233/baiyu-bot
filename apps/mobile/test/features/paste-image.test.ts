@@ -25,7 +25,8 @@ test("Paste reads the copied picture once the sheet is gone and puts it above th
   const paste = between(plus, 'case "paste": {', 'case "file": {');
   expect(paste).toContain('await Clipboard.getImageAsync({ format: "png" })');
   expect(paste).toContain('toast({ title: t("mobile.plus.pasteGone"), icon: "paste" });');
-  expect(paste).toContain('file.write(image.data.slice(image.data.indexOf(",") + 1), { encoding: "base64" });');
+  // This fork writes it before it is read: `write` is async in expo-file-system 58.
+  expect(paste).toContain('file.writeSync(image.data.slice(image.data.indexOf(",") + 1), { encoding: "base64" });');
   expect(paste).toContain("addPending([");
 });
 

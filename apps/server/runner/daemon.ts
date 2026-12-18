@@ -76,7 +76,13 @@ import {
   writeAgents,
 } from "./access";
 import { AccountBrains } from "./account-brains";
-import { accountSelfCheck, SELF_CHECK_DEFERRED, SELF_CHECK_EVERY_MS, SELF_CHECK_RETRY_MS } from "./account-check";
+import {
+  accountSelfCheck,
+  SELF_CHECK_DEFERRED,
+  SELF_CHECK_EVERY_MS,
+  SELF_CHECK_RETRY_MS,
+  SELF_CHECK_SETTLE_RETRY_MS,
+} from "./account-check";
 import { AccountManager, grokSandboxFails, lchownTree, SYSTEM_ACCOUNTS_ROOT } from "./accounts";
 import { ActivityLog } from "./activity";
 import { agentsCopy, agentsReach, type RunAs } from "./agent-reach";
@@ -182,7 +188,7 @@ import { type DeviceGrant, devicePair, type FetchFn, LINK_CODE, PairingError, un
 import { ackPark, takePark } from "./park";
 import { agentId8, agentWorkspace } from "./paths";
 import { iphonesWifiFileOf, PhoneManager, type PhoneManagerOptions } from "./phones";
-import { agentSecrets, dropStoredSiteSecrets, secretValue } from "./secrets";
+import { agentSecrets, secretValue } from "./secrets";
 import { AGENTS_CGROUP, systemdBooted } from "./service";
 import {
   ensureSingleShared,
@@ -196,7 +202,7 @@ import {
   withShared,
 } from "./shared-folder";
 import { ackStandby, readStandby, refusesStandby, STANDBY_POLL_MS, standbyOn, watchStandby } from "./standby";
-import { prepareSystemStartPage } from "./start-page";
+import { prepareSystemStartPage, type StartPageData } from "./start-page";
 import { DataSockets, RELAYED_FILE, RelayCount } from "./streams";
 import {
   launchWorker,
@@ -238,6 +244,8 @@ const MEMORY_READ = process.platform === "linux";
 /** How often the tasks' room is read for the server (sent only when it changed). */
 const TASK_ROOM_REPORT_MS = 15_000;
 const IDLE_TMP_SWEEP_MS = 60 * 60_000;
+/** How often the desktops' packages are looked at again: a person who just installed them waits on the app. */
+const SCREENS_LOOK_MS = 60_000;
 
 /**
  * Background tasks at once, sized to the computer's memory: one per 1.5 GiB left after 4 GiB for the system and the
@@ -479,6 +487,8 @@ export interface DaemonOptions {
   selfCheck?: () => Promise<string | null>;
   /** Tests: how soon a failed self-check runs again (`SELF_CHECK_RETRY_MS`). */
   selfCheckRetryMs?: number;
+  /** Tests: how often the desktops' packages are looked at again (`SCREENS_LOOK_MS`). */
+  screensLookMs?: number;
   /** Tests: what `hello.toolchains` says instead of a look at the computer's tools. */
   toolchains?: () => RunnerToolchains | undefined;
   /** Tests: whether macOS's Screen Recording is on for the app (`screenAllowed`), and how often a wait is read again. */
@@ -635,6 +645,8 @@ export class RunnerDaemon implements RequestObserver {
   private phones: PhoneManager | null = null;
   /** The phones the last `hello` carried (JSON). */
   private toldPhones = "[]";
+  /** The desktops' and desktop use's availability the last `hello` carried (JSON). */
+  private toldScreens = "";
   /** What this computer builds with, cached (`hello.toolchains`); looked at from the first session on. */
   private toolchains: { get(): RunnerToolchains | undefined; stop(): void; lookApple?(): Promise<void> } | null = null;
   /** The Mac's side of an iPhone's setup (the desktop app asks), made on its first request. */
@@ -953,15 +965,17 @@ export class RunnerDaemon implements RequestObserver {
     this.sharedLoginRetry = null;
     // A failure can be the machine's own moment (a busy boot, a relay starting): waiting for the next 6-hourly run
     // would withhold the method that long. Waiting for an agent is asked again by the turn that makes one.
+    // While it settles, sign-ins and refusals' checks wait for it (`SHARED_LOGIN_WAIT_MS`): sooner then.
     if (verdict && verdict !== SELF_CHECK_DEFERRED && !this.stopped) {
       this.sharedLoginRetry = setTimeout(
         () => void this.checkSharedLogin(),
-        this.opts.selfCheckRetryMs ?? SELF_CHECK_RETRY_MS,
+        this.opts.selfCheckRetryMs ?? (this.sharedLoginSettling ? SELF_CHECK_SETTLE_RETRY_MS : SELF_CHECK_RETRY_MS),
       );
       this.sharedLoginRetry.unref?.();
     }
     if (verdict) this.opts.log(`Claude's own login for all agents: ${verdict}`);
     this.keepHosted(this.agents);
+    if (this.sharedLoginReady) void this.accounts.recheckSignedOut().catch(() => undefined);
     if (verdict !== before) {
       // A look taken before this answer couldn't ask the sign-ins' CLIs (status unknown) and would stand for the
       // list's whole TTL.
@@ -1068,6 +1082,14 @@ export class RunnerDaemon implements RequestObserver {
       this.opts.log(`config.json can't be read: ${err instanceof Error ? err.message : String(err)}`);
     }
     this.applyStored(stored, null, true);
+    void this.accounts.recheckSignedOut().catch(() => undefined);
+    // ChatGPT's and Grok Build's logins, whatever Claude's self-check says (it only gates Claude's part).
+    const recheck = setInterval(
+      () => void this.accounts.recheckSignedOut().catch(() => undefined),
+      SELF_CHECK_EVERY_MS,
+    );
+    recheck.unref?.();
+    this.timers.push(recheck);
     if (this.accountUsers) {
       this.accountUsers.sweep();
       this.sharedLoginSince = this.now();
@@ -1095,6 +1117,10 @@ export class RunnerDaemon implements RequestObserver {
     }, EXECUTORS_TTL_MS);
     clis.unref?.();
     this.timers.push(clis);
+    // Packages for the desktops installed (or removed) while the runner stays up: only `hello` carries them.
+    const screens = setInterval(() => this.screensLook(), this.opts.screensLookMs ?? SCREENS_LOOK_MS);
+    screens.unref?.();
+    this.timers.push(screens);
     const sample = () => {
       const s = this.session;
       this.traffic.add((s?.supervisor ?? s?.browser)?.takeTraffic() ?? { up: 0, down: 0 });
@@ -1563,8 +1589,6 @@ export class RunnerDaemon implements RequestObserver {
     this.measureDisk(true);
     this.shareFiles();
     const secretsDir = path.join(home, "secrets");
-    // Site passwords live in memory now (ADR 0144): one an older runner kept on disk goes.
-    void dropStoredSiteSecrets(secretsDir);
     const socketPath = mcpSocketPath(home);
     const mcpCommand = { socketPath, command: this.self.command };
     const tasks = new TaskManager({
@@ -1653,10 +1677,7 @@ export class RunnerDaemon implements RequestObserver {
       secret: (agent, name) => secretValue(secretsDir, agent, name),
       onChange: () => queueMicrotask(() => this.browsersChanged()),
       desktops: this.desktops,
-      startPageData: (agent) => ({
-        locale: this.agents.find((a) => a.id === agent.id)?.locale,
-        egress: this.egress.current,
-      }),
+      startPageData: (agent) => this.startPageData(agent.id),
       locale: (agent) => this.agents.find((a) => a.id === agent.id)?.locale,
       // System mode: the agents' workers serve the browser on the Chrome root installed, never a copy in root's home.
       ...(config.mode === "system" ? { chromeForTesting: false as const } : {}),
@@ -1749,10 +1770,7 @@ export class RunnerDaemon implements RequestObserver {
         denySchedulers(user.user);
         ensureBrowserBindPolicy({ ...user, ...effective }, this.self.command, policy);
         const known = this.agents.find((agent) => agent.id === user.id);
-        prepareSystemStartPage(user, known ?? { name: user.user, handle: user.user }, {
-          locale: known?.locale,
-          egress: this.egress.current,
-        });
+        prepareSystemStartPage(user, known ?? { name: user.user, handle: user.user }, this.startPageData(user.id));
         prepared.set(user.uid, networkKey(effective));
       };
       // All root children and the worker use one effective UID context, including while a desktop starts.
@@ -1760,11 +1778,7 @@ export class RunnerDaemon implements RequestObserver {
         const user = this.opts.workers?.user(agent) ?? users.ensure(agent);
         const effective = resolveNetwork(user);
         prepare(user, effective);
-        if (!this.opts.workers)
-          prepareSystemStartPage(user, agent, {
-            locale: this.agents.find((a) => a.id === agent.id)?.locale,
-            egress: this.egress.current,
-          });
+        if (!this.opts.workers) prepareSystemStartPage(user, agent, this.startPageData(agent.id));
         return { id: user.id, user: user.user, uid: user.uid, ...effective };
       };
       // Tests inject `workers`; a real guard (nft as root) belongs only to the real supervisor. On the
@@ -2002,9 +2016,8 @@ export class RunnerDaemon implements RequestObserver {
           permissions: this.permissionNeeds.list(),
           ...this.info(workspaceReal),
           browser: browser.info(),
-          desktop: this.desktops.info(),
+          ...this.screens(desktopUse),
           terminal: this.terminals.info(),
-          desktopUse: desktopUse.info(),
           apps: apps.info(),
           ...(this.copies ? { clis: this.copies.info() } : {}),
           ...(accounts ? { accounts } : {}),
@@ -2345,13 +2358,18 @@ export class RunnerDaemon implements RequestObserver {
     }
   }
 
+  private startPageData(agentId: string): StartPageData {
+    const { locale, look, accent } = this.agents.find((a) => a.id === agentId) ?? {};
+    return { locale, look, accent, egress: this.egress.current };
+  }
+
   private updateStartPages() {
     if (!this.session) return;
     try {
       if (this.session.agentUser && !this.opts.workers) {
         for (const user of readAgentUsers(this.opts.home)) {
           const agent = this.agents.find((a) => a.id === user.id);
-          if (agent) prepareSystemStartPage(user, agent, { locale: agent.locale, egress: this.egress.current });
+          if (agent) prepareSystemStartPage(user, agent, this.startPageData(agent.id));
         }
       } else this.session.browser.updateStartPages();
     } catch {
@@ -2589,6 +2607,24 @@ export class RunnerDaemon implements RequestObserver {
     // Not filtered by the tools turned on: those reach the server on every change (`access.changed`),
     // while `hello` only goes out on connect, so a tool turned on later looked "not installed".
     return found;
+  }
+
+  /** `hello.desktop` and `hello.desktopUse` as they are now, kept as told. */
+  private screens(desktopUse: DesktopManager) {
+    const now = { desktop: this.desktops.info(), desktopUse: desktopUse.info() };
+    this.toldScreens = JSON.stringify(now);
+    return now;
+  }
+
+  /** The desktops became available (or not) since `hello`: a new one tells the server, which reads them nowhere else. */
+  private screensLook() {
+    const s = this.session;
+    if (!s || this.toldScreens === "") return;
+    const now = JSON.stringify({ desktop: this.desktops.info(), desktopUse: s.desktopUse.info() });
+    if (now === this.toldScreens) return;
+    this.opts.log("the agents' desktops changed on this computer: connecting again to say so");
+    this.toldScreens = now;
+    s.connection.reconnect();
   }
 
   /**
@@ -3459,6 +3495,8 @@ export class RunnerDaemon implements RequestObserver {
         return { kind: "write", summary: `wrote ${p(req.path)}`, said: { key: "wrote", path: p(req.path) } };
       case "list":
         return { kind: "list", summary: `looked at ${p(req.path)}`, said: { key: "looked", path: p(req.path) } };
+      case "search":
+        return { kind: "list", summary: `searched ${p(req.path)}`, said: { key: "looked", path: p(req.path) } };
       case "push":
         return { kind: "push", summary: `sent ${p(req.path)}`, said: { key: "sent", path: p(req.path) } };
       case "exec": {

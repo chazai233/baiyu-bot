@@ -1,15 +1,18 @@
-Baiyu Bot v1.4.1 for Android (arm64, Android 7+). Signed with this fork's permanent key: uninstall an earlier
-Baiyu Bot once before installing; later versions install over this one. Update the server to 0.1.27 first.
+Baiyu Bot v1.5.0 for Android (arm64, Android 7+). Installs over v1.4.1. Update the server to 0.1.31 first.
 
-Up to date with agentes.chat's main of 2026-12-06 (server 0.1.27), keeping this fork's name, 3D agents, icons,
+Up to date with agentes.chat's main of 2026-12-18 (server 0.1.31), keeping this fork's name, 3D agents, icons,
 launch splash and phone fixes:
 
-- A video's controls come with a tap, on a shade that comes and goes with them.
-- A conversation opens at its end; an agent at work keeps moving while a list scrolls.
-- The line between two agents reads "Ada ⇄ Atlas"; approval cards keep one row of actions, the rest under ⋯.
-- One flow to add AI accounts and one place to manage them; a signed-out account has its own card.
-- An agent's week against its usual: one row on its owner's card when it drifts.
-- Settings pages on one kind of row; the swipe to You opens in about half the time.
-- Product analytics (ADR 0274) go only to your own server, which forwards nothing unless it is set up to.
+- Calls: voice and video with people and agents. Agents see a shared screen and put the file they work on on the
+  stage; raised hands, recording, a recap card when it ends, a dropped call that reconnects, Answer and Decline on
+  a ringing call's notification.
+- A held message lifts over the blurred conversation with its menu; any emoji as a reaction; Select text to copy
+  or quote part of a message.
+- Pictures in albums with their own screen; PDFs page by page, with marks and comments.
+- Sends the server refused can be retried, and what you send offline waits for the connection.
+- Storage as one number; compact agendas and meeting links; archiving an agent hands over what depends on it;
+  agents by sector; the wiki's map in new shapes.
+- Kept from this fork: uploads keep their names, the Tailscale name fix, still skies on Android, frozen hidden
+  tabs; long drafts, pasted pictures and shared texts are now written before they are sent.
 
-中文：同步官方 2026-12-06 的代码（对应服务器 0.1.27，安装前先升级服务器）。这版换成摆鱼的正式签名密钥，需要先卸载旧版摆鱼再装一次，以后的版本都能直接覆盖安装。新增：视频控制条点一下才出现、对话打开即到最新消息、智能体间对话显示“Ada ⇄ Atlas”、审批卡片更简洁、AI 账号统一管理、智能体用量偏离提醒、设置页统一、滑到“你”页面更快。
+中文：同步官方 2026-12-18 的代码（对应服务器 0.1.31，安装前先升级服务器），可直接覆盖安装 v1.4.1。新增：和同事、智能体语音/视频通话（共享屏幕、举手、录音、结束总结、断线自动重连、来电通知可接听/拒绝）；长按消息浮起菜单、任意 emoji 回应、选择文字复制或引用；图片相册、PDF 翻页和标注；发送失败可重发、离线消息联网后自动发送；存储合并显示、日程更紧凑、智能体归档交接、按部门列出智能体。保留摆鱼的名字、3D 形象、图标、启动页和各项修复，并修好了长草稿、粘贴图片、分享文本可能发出空文件的问题。

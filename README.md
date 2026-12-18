@@ -55,6 +55,7 @@
 
 | 版本 | 内容 |
 |---|---|
+| v1.5.0 | 同步官方最新代码（适配服务器 0.1.31）：语音/视频通话、长按消息菜单、选择文字、图片相册、PDF 标注、离线发送 |
 | v1.4.1 | 同步官方最新代码（适配服务器 0.1.27），换成正式签名密钥（需先卸载旧版装一次） |
 | v1.4.0 | 同步官方最新代码（适配服务器 0.1.26）：自定义对话列表、多段引用、任务排队、AI 账号掉线提醒、安卓 Material 3 控件 |
 | v1.3.0 | 同步官方最新代码（适配服务器 0.1.10），修复对话打开即崩溃，文件预览换成官方新版 |
@@ -142,6 +143,7 @@ same signature installs over the one you have.
 
 | Version | What's in it |
 |---|---|
+| v1.5.0 | Up to date with agentes.chat (server 0.1.31): calls, the held-message menu, Select text, albums, PDF marks, offline sends |
 | v1.4.1 | Up to date with agentes.chat (server 0.1.27); signed with the permanent key (uninstall once first) |
 | v1.4.0 | Up to date with agentes.chat (server 0.1.26): customize Chats, multi-quote, tasks in a row, AI sign-out notices, Material 3 on Android |
 | v1.3.0 | Up to date with agentes.chat (server 0.1.10): no more crashes on live files; the official file screen |
