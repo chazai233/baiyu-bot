@@ -1,9 +1,10 @@
-Baiyu Bot v1.5.1 for Android (arm64, Android 7+). Installs over v1.4.1 and v1.5.0. Update the server to 0.1.31 first.
+Baiyu Bot v1.5.2 for Android (arm64, Android 7+). Installs over v1.4.1, v1.5.0 and v1.5.1. Update the server to 0.1.31 first.
 
-- When the app dies on an error, it now shows what failed, with Copy and Share, instead of just closing: v1.5.0
-  closed at launch on some phones, and this is how to see why.
+- Fixed: v1.5.0 closed at launch. The launch screen's sky didn't give the sky drawing a value it now asks for
+  (`fadeLeft`), and Skia stops the app on a missing one. A test now checks the splash gives every one.
+- Kept from v1.5.1: when the app dies on an error, it shows what failed, with Copy and Share.
 
-中文：v1.5.0 在部分手机上一打开就闪退。这一版在出错时会显示错误详情（可复制、分享），不再直接闪退，用来找出原因。
+中文：修复 v1.5.0 一打开就闪退：启动页的天空少传了一个官方新加的绘图参数（fadeLeft），图形库遇到缺参数会直接让 App 退出。现在补上了，并加了测试防止再漏。保留 v1.5.1 的出错详情页。
 
 Changes of v1.5.0:
 

@@ -55,6 +55,7 @@
 
 | 版本 | 内容 |
 |---|---|
+| v1.5.2 | 修复 v1.5.0 启动闪退（启动页少传了一个绘图参数） |
 | v1.5.1 | 出错时显示错误详情（可复制、分享），用于排查 v1.5.0 启动闪退 |
 | v1.5.0 | 同步官方最新代码（适配服务器 0.1.31）：语音/视频通话、长按消息菜单、选择文字、图片相册、PDF 标注、离线发送 |
 | v1.4.1 | 同步官方最新代码（适配服务器 0.1.27），换成正式签名密钥（需先卸载旧版装一次） |
@@ -144,6 +145,7 @@ same signature installs over the one you have.
 
 | Version | What's in it |
 |---|---|
+| v1.5.2 | Fixes v1.5.0's crash at launch (the splash's sky lacked a uniform) |
 | v1.5.1 | Shows what failed, with Copy and Share, when the app dies on an error (to find v1.5.0's crash at launch) |
 | v1.5.0 | Up to date with agentes.chat (server 0.1.31): calls, the held-message menu, Select text, albums, PDF marks, offline sends |
 | v1.4.1 | Up to date with agentes.chat (server 0.1.27); signed with the permanent key (uninstall once first) |

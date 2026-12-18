@@ -250,6 +250,8 @@ const LaunchSky = memo(function LaunchSky({
     fade: 2,
     // Every uniform of the shared sky shader must be given (Skia throws on a missing one): no fade in from the top.
     fadeTop: 0,
+    // No fade in from the left either (the shader's own since 2026-12: a missing one closed the app at launch).
+    fadeLeft: [0, 0],
     clear: 0,
     pal,
     level: level.value,

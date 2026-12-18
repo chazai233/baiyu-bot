@@ -143,3 +143,12 @@ describe("launch splash", () => {
     expect(launchSkyTones("#ffffff", false).length).toBeLessThanOrEqual(8);
   });
 });
+
+test("this fork's splash gives the shared horizon sky every uniform it declares (Skia closes the app on a missing one)", async () => {
+  const { shaderSource } = await import("../../src/sky/shaders");
+  const declared = [...shaderSource("horizon").matchAll(/^uniform\s+\w+\s+(\w+)/gm)].map((m) => m[1] as string);
+  const splash = readFileSync(join(import.meta.dir, "../../src/features/launch/LaunchSplash.tsx"), "utf8");
+  const block = splash.slice(splash.indexOf("const uniforms = useDerivedValue(() => ({"));
+  const given = block.slice(0, block.indexOf("}));"));
+  for (const name of declared) expect(given).toMatch(new RegExp(`\\b${name}\\b\\s*[:,]`));
+});
