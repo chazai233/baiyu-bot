@@ -1,4 +1,11 @@
-Baiyu Bot v1.5.0 for Android (arm64, Android 7+). Installs over v1.4.1. Update the server to 0.1.31 first.
+Baiyu Bot v1.5.1 for Android (arm64, Android 7+). Installs over v1.4.1 and v1.5.0. Update the server to 0.1.31 first.
+
+- When the app dies on an error, it now shows what failed, with Copy and Share, instead of just closing: v1.5.0
+  closed at launch on some phones, and this is how to see why.
+
+中文：v1.5.0 在部分手机上一打开就闪退。这一版在出错时会显示错误详情（可复制、分享），不再直接闪退，用来找出原因。
+
+Changes of v1.5.0:
 
 Up to date with agentes.chat's main of 2026-12-18 (server 0.1.31), keeping this fork's name, 3D agents, icons,
 launch splash and phone fixes:

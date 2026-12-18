@@ -233,6 +233,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     "./plugins/with-android-release-signing",
     // Tailnet (`*.ts.net`) names the phone's resolver can't find, asked of Tailscale's DNS (Android).
     "./plugins/with-tailnet-dns",
+    // This fork: what failed, on a screen of its own, when the app dies on an uncaught exception.
+    "./plugins/with-crash-screen",
     // Android speed, each plugin says why: a baseline profile compiled ahead of time (and installed outside Google
     // Play), release builds without unused resources.
     "./plugins/with-android-baseline-profile",
