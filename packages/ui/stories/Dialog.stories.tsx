@@ -129,6 +129,22 @@ export const BusyFooter: Story = {
     ),
   },
 };
+export const BusyFooterStops: Story = {
+  name: "Footer busy, Cancel stops it",
+  args: {
+    children: (
+      <>
+        <DialogBody>Sending skills.zip</DialogBody>
+        <DialogFooter>
+          <Button stops>Cancel</Button>
+          <Button variant="primary" loading>
+            Install
+          </Button>
+        </DialogFooter>
+      </>
+    ),
+  },
+};
 export const WithSubtitleAndLeading: Story = {
   name: "Subtitle and actions",
   args: {
@@ -268,6 +284,10 @@ export const Sections: Story = {
       </DialogSections>
     ),
   },
+};
+/** The dialog's name stays over its sections and the open page keeps its heading while scrolling. */
+export const SectionsWithHeading: Story = {
+  args: { ...Sections.args, sectionTitle: "General" },
 };
 /** A search on top of the sections (the app store's): beside the page on a wide screen, over the sections on a phone. */
 export const SectionsWithSearch: Story = {

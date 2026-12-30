@@ -132,9 +132,6 @@ describe("launch splash", () => {
     expect(splash).toContain("markRevealed();");
     // Reduced motion keeps the short fade.
     expect(splash).toContain("shown.value = withTiming(0, { duration: LAUNCH.reducedExit * 1000 }, end);");
-    // Conversas arrives as the window grows, not once the splash is gone.
-    const home = readFileSync(join(import.meta.dir, "../../src/features/chats/HomeEntrance.tsx"), "utf8");
-    expect(home).toContain("const inView = useRevealed();");
   });
 
   test("the sky starts from the screen's own background", () => {

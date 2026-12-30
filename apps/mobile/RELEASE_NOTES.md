@@ -1,4 +1,17 @@
-Baiyu Bot v1.5.2 for Android (arm64, Android 7+). Installs over v1.4.1, v1.5.0 and v1.5.1. Update the server to 0.1.31 first.
+Baiyu Bot v1.6.0 for Android (arm64, Android 7+). Installs over v1.4.1 and later. Update the server to 0.1.43 first.
+
+Up to date with agentes.chat v0.1.43, keeping this fork's name, 3D agents, icons, launch splash and phone fixes:
+
+- A new look for conversations, the menu, You, settings, tasks, calendar, routines, the inbox, agents and the Drive.
+- Edit and delete a message, with Undo and its versions; forward a message to people, agents and channels.
+- The app opens on what it showed last, also with no network.
+- Files up to 10 GB, uploaded in parts.
+- A task, an event or a routine written in one line; the wiki by place, written on the page.
+- Agents' own email; a new agent starts private.
+
+中文：同步官方 v0.1.43（安装前先把服务器升级到 0.1.43），可直接覆盖安装 v1.4.1 及以后版本。新增：会话、菜单、设置、任务、日历、收件箱、智能体、网盘等页面换新界面；消息可编辑、删除（可撤销、看历史版本）和转发；没网时先显示上次内容；最大 10 GB 文件分块上传；一行文字新建任务、日程或例行任务；智能体自己的邮箱。保留摆鱼的名字、3D 形象、图标、启动页和各项修复。
+
+Changes of v1.5.2:
 
 - Fixed: v1.5.0 closed at launch. The launch screen's sky didn't give the sky drawing a value it now asks for
   (`fadeLeft`), and Skia stops the app on a missing one. A test now checks the splash gives every one.

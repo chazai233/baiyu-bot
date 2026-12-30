@@ -9,6 +9,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
+  withSequence,
   withTiming,
 } from "react-native-reanimated";
 import { useReducedMotion, useTheme } from "@/ui/theme";
@@ -25,8 +26,10 @@ export interface AgentAvatarProps {
   mode?: AgentMode;
   /** false: one still frame (use it in long lists). Default true. */
   live?: boolean;
-  /** The agent's name, for screen readers. */
+  /** The agent's name, for screen readers. None beside words that say who it is: the face is then only a picture. */
   name?: string;
+  /** It stands for who wrote what follows, its name in the words beside it: a screen reader hears that an agent did. */
+  author?: boolean;
   /**
    * The agent standing in its own pixel sky, in a rounded tile (like the web's framed avatar). Default:
    * framed from 20 to 63pt; the tiny faces and the big hero stand on their own.
@@ -47,6 +50,9 @@ export interface AgentAvatarProps {
   portrait?: boolean;
   /** Unframed, what it stands on (upstream's flat agent picks its zz's ink by it; these pictures need none). */
   ground?: "light" | "dark";
+  /** A new value on each nod its call sends (when it came): each plays one nod. */
+  nodKey?: number;
+  nodAmp?: number;
 }
 
 /** Where the eyes go: up or down the screen, aside, at whoever holds the phone, or at a raised hand (`./frame`). */
@@ -81,6 +87,9 @@ function AgentAvatarView({
   bodyless = false,
   radius,
   portrait = false,
+  author = false,
+  nodKey,
+  nodAmp = 1,
 }: AgentAvatarProps) {
   const reduced = useReducedMotion();
   const paused = useLivePaused();
@@ -135,13 +144,23 @@ function AgentAvatarView({
     beat.value = withRepeat(withTiming(1, { duration: BEAT[mode], easing: Easing.inOut(Easing.sin) }), -1, true);
     return () => cancelAnimation(beat);
   }, [moving, mode, beat]);
+  // A call's nod: down and back once, over its breath.
+  const nod = useSharedValue(0);
+  useEffect(() => {
+    if (nodKey === undefined || reduced) return;
+    nod.value = withSequence(withTiming(1, { duration: 140 }), withTiming(0, { duration: 180 }));
+    return () => cancelAnimation(nod);
+  }, [nodKey, reduced, nod]);
   const figure = useAnimatedStyle(() => {
     const b = beat.value;
+    const down = side * 0.04 * nodAmp * nod.value;
     // Working: a small hop, squashed as it lands. Thinking: it sways. Otherwise it breathes (slower asleep).
     if (mode === "run")
-      return { transform: [{ translateY: -side * 0.035 * b }, { scaleY: 1 + 0.03 * b }, { scaleX: 1 - 0.02 * b }] };
-    if (mode === "think") return { transform: [{ rotateZ: `${(b - 0.5) * 5}deg` }] };
-    return { transform: [{ scaleY: 1 + 0.022 * b }, { scaleX: 1 - 0.012 * b }] };
+      return {
+        transform: [{ translateY: down - side * 0.035 * b }, { scaleY: 1 + 0.03 * b }, { scaleX: 1 - 0.02 * b }],
+      };
+    if (mode === "think") return { transform: [{ translateY: down }, { rotateZ: `${(b - 0.5) * 5}deg` }] };
+    return { transform: [{ translateY: down }, { scaleY: 1 + 0.022 * b }, { scaleX: 1 - 0.012 * b }] };
   });
 
   const shown = eyeKind(eyes, mode, expression, false);
@@ -150,12 +169,20 @@ function AgentAvatarView({
   const picture = { position: "absolute" as const, left: 0, top: 0, width: side, height: side };
   const label = name
     ? tr(mode === "run" ? "mobile.a11y.agentWorking" : "mobile.a11y.agent", { name })
-    : tr("mobile.a11y.agentPlain");
+    : author
+      ? tr("mobile.a11y.agentPlain")
+      : null;
+  // A face with no name beside words that say who it is stays unread.
+  const spoken = label
+    ? ({ accessible: true, accessibilityRole: "image", accessibilityLabel: label } as const)
+    : ({
+        accessible: false,
+        accessibilityElementsHidden: true,
+        importantForAccessibility: "no-hide-descendants",
+      } as const);
   return (
     <View
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel={label}
+      {...spoken}
       style={[
         { width: size, height: size },
         tile && {
@@ -206,6 +233,9 @@ export const AgentAvatar = memo(
     a.mode === b.mode &&
     a.live === b.live &&
     a.name === b.name &&
+    a.author === b.author &&
+    a.nodKey === b.nodKey &&
+    a.nodAmp === b.nodAmp &&
     a.framed === b.framed &&
     a.portrait === b.portrait &&
     a.expression === b.expression &&

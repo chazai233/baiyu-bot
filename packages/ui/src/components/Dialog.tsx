@@ -16,7 +16,7 @@ import { cx } from "../cx";
 import { focusHeld, lastTabbable } from "../device";
 import { useCentreCurrent } from "../hooks/useCentreCurrent";
 import { useScrollEdges } from "../hooks/useScrollEdges";
-import { Button } from "./Button";
+import { BusyRow, BusyRowContext, Button } from "./Button";
 import { CloseButton } from "./CloseButton";
 import { useKitWords } from "./KitWords";
 import { ScrollArea, type ScrollAreaProps } from "./ScrollArea";
@@ -69,6 +69,8 @@ export interface DialogProps {
    * Esc and a press outside still call `onOpenChange`, which decides.
    */
   closable?: boolean;
+  /** The × in its place but off, while a save is on its way: closing then would look like undoing it. */
+  closeDisabled?: boolean;
   /**
    * One width per kind: `sm` 440 (a confirm, a short form), `md` 600 (a form or a list, the default), `lg` 960 (an
    * editor, a dialog with `DialogSections`), `xl` 1200 (a store of many things beside its sections, the app store),
@@ -80,16 +82,20 @@ export interface DialogProps {
   /** A class for the scrim behind it, for a dialog whose backdrop is its own (the welcome tour's sky). */
   scrimClassName?: string;
   /**
-   * Low behind the dialog, on the page's own ground in place of the dark scrim (a `CalmHorizon`, as under the
-   * workspace's menu): for a dialog that is a place of its own, a computer's settings.
+   * Low behind the dialog, on the page's own ground in place of the dark scrim (a `CalmHorizon`): for a dialog that is a
+   * place of its own, a computer's settings.
    */
   backdrop?: ReactNode;
   /** Esc pressed: call `preventDefault()` to keep the dialog open (e.g. close an inner pane first). */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  /** As a press outside comes: `true` keeps the dialog open with nothing asked. */
+  ignoreOutside?: () => boolean;
   /** Before the title (an avatar). */
   leading?: ReactNode;
   /** A live line under the title (`aria-live`): what the dialog shows now. */
   subtitle?: ReactNode;
+  /** With `DialogSections`, keep the dialog's name above the navigation and the current page's heading above its content. */
+  sectionTitle?: string;
   /** The head's own actions, before the close button. */
   actions?: ReactNode;
   /** Art over the head, edge to edge (a service's brand in the connectors store); the close sits on it. */
@@ -100,8 +106,8 @@ export interface DialogProps {
    */
   initialFocus?: RefObject<HTMLElement | null>;
   /**
-   * The content is a screen of its own with its own way out (a flow's ×): no head, the title for screen readers only,
-   * `closeLabel` unused.
+   * The content is a screen of its own with its own way out (a flow's ×): no head, the title and the description for
+   * screen readers only, `closeLabel` unused.
    */
   bare?: boolean;
   /**
@@ -247,12 +253,14 @@ export function DialogShell({
           {...(describedBy ? {} : { "aria-describedby": undefined })}
           {...contentProps}
         >
-          <UnsavedContext.Provider value={forms.report}>{children}</UnsavedContext.Provider>
+          <BusyRowContext.Provider value={null}>
+            <UnsavedContext.Provider value={forms.report}>{children}</UnsavedContext.Provider>
+          </BusyRowContext.Provider>
           {asking && (
             <div className="ac-discard" role="alert">
               <span className="ac-discard__words">{words.discardChanges}</span>
               <span className="ac-discard__acts">
-                <Button variant="ghost" autoFocus onClick={() => setAsking(false)}>
+                <Button autoFocus onClick={() => setAsking(false)}>
                   {words.keepEditing}
                 </Button>
                 <Button
@@ -286,14 +294,17 @@ export function Dialog({
   descriptionAside,
   closeLabel,
   closable = true,
+  closeDisabled,
   size = "md",
   children,
   className,
   scrimClassName,
   backdrop,
   onEscapeKeyDown,
+  ignoreOutside,
   leading,
   subtitle,
+  sectionTitle,
   actions,
   cover,
   initialFocus,
@@ -304,11 +315,17 @@ export function Dialog({
     <DialogShell
       open={open}
       onOpenChange={onOpenChange}
-      className={cx("ac-dialog", size !== "md" && `ac-dialog--${size}`, className)}
+      className={cx(
+        "ac-dialog",
+        size !== "md" && `ac-dialog--${size}`,
+        sectionTitle && "ac-dialog--sectioned",
+        className,
+      )}
       scrimClassName={scrimClassName}
       backdrop={backdrop}
       unsaved={unsaved}
       onEscapeKeyDown={onEscapeKeyDown}
+      ignoreOutside={ignoreOutside}
       describedBy={!!description}
       initialFocus={initialFocus}
     >
@@ -320,7 +337,14 @@ export function Dialog({
           {leading && <span className="ac-dialog__lead">{leading}</span>}
           {/* Actions that don't fit beside the title go under it, the × stays on the title's line. */}
           <div className="ac-actline">
-            {subtitle === undefined ? (
+            {sectionTitle ? (
+              <div className="ac-dialog__section-titles">
+                <RDialog.Title className="ac-dialog__title">{title}</RDialog.Title>
+                <h3 className="ac-dialog__page-title" aria-live="polite">
+                  {sectionTitle}
+                </h3>
+              </div>
+            ) : subtitle === undefined ? (
               <RDialog.Title className="ac-dialog__title">{title}</RDialog.Title>
             ) : (
               <span className="ac-dialog__titles">
@@ -335,7 +359,7 @@ export function Dialog({
           {closable && (
             <span className="ac-dialog__close ac-acts">
               <RDialog.Close asChild>
-                <CloseButton label={closeLabel} />
+                <CloseButton label={closeLabel} disabled={closeDisabled} />
               </RDialog.Close>
             </span>
           )}
@@ -350,7 +374,9 @@ export function Dialog({
             {descriptionAside}
           </p>
         ) : (
-          <RDialog.Description className="ac-dialog__desc">{description}</RDialog.Description>
+          <RDialog.Description className={bare ? "ac-visually-hidden" : "ac-dialog__desc"}>
+            {description}
+          </RDialog.Description>
         ))}
       {children}
     </DialogShell>
@@ -362,6 +388,7 @@ export function DialogBody({ className, ...rest }: Omit<ScrollAreaProps, "as">) 
   return <ScrollArea className={cx("ac-dialog__body", className)} {...rest} />;
 }
 
+/** The dialog's actions, a `BusyRow`: while one of them runs, the others are off (the × stays, the way out). */
 export function DialogFooter({
   note,
   busyNote,
@@ -384,27 +411,29 @@ export function DialogFooter({
   if (note == null && Children.toArray(children).length === 0) return null;
   // Beside a note the buttons are one group, so a row too narrow for both never splits them one over the other.
   return (
-    <div className={cx("ac-dialog__foot", bar && "ac-dialog__foot--bar", className)}>
-      {note !== undefined ? (
-        <>
-          <span className="ac-dialog__foot-note">
-            {busyNote == null ? (
-              note
-            ) : (
-              <span className="ac-dialog__foot-swap">
-                <span className="ac-dialog__foot-swap-off" aria-hidden="true">
-                  {note}
+    <BusyRow busy={busyNote != null}>
+      <div className={cx("ac-dialog__foot", bar && "ac-dialog__foot--bar", className)}>
+        {note !== undefined ? (
+          <>
+            <span className="ac-dialog__foot-note">
+              {busyNote == null ? (
+                note
+              ) : (
+                <span className="ac-dialog__foot-swap">
+                  <span className="ac-dialog__foot-swap-off" aria-hidden="true">
+                    {note}
+                  </span>
+                  <span role="status">{busyNote}</span>
                 </span>
-                <span role="status">{busyNote}</span>
-              </span>
-            )}
-          </span>
-          <div className="ac-dialog__foot-acts">{children}</div>
-        </>
-      ) : (
-        children
-      )}
-    </div>
+              )}
+            </span>
+            <div className="ac-dialog__foot-acts">{children}</div>
+          </>
+        ) : (
+          children
+        )}
+      </div>
+    </BusyRow>
   );
 }
 

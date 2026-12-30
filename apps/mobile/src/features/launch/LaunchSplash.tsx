@@ -15,6 +15,7 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { MARK } from "@/agent/sprites";
+import { markFirstFrame } from "@/lib/perf";
 import { effectOf } from "@/sky/Dither";
 import { paletteUniform } from "@/sky/math";
 import { Text } from "@/ui";
@@ -34,6 +35,10 @@ const SPRITE_CELLS = 9;
 export interface LaunchSplashProps {
   /** The session and the organization are known: it may leave (after its minimum). */
   ready: boolean;
+  /** Upstream's opening folds into Conversas when that is under it; this fork's lifts away whatever is there. */
+  home?: boolean;
+  /** It comes back over the app the person was in (a server that stopped answering): it fades in. */
+  back?: boolean;
   /** The brand fonts are in the app's build now, ready before the first frame. */
   fontsReady?: boolean;
   /** Its first frame is up: the native launch image can go (they look the same). */
@@ -63,7 +68,15 @@ export interface LaunchSplashProps {
 /** The handover into the app, in seconds (this fork's own exit: the agent lifts away as the sky sinks). */
 const EXIT_S = 0.55;
 
-export function LaunchSplash({ ready, fontsReady = true, onShown, onDone, waiting, dusk = false }: LaunchSplashProps) {
+export function LaunchSplash({
+  ready,
+  fontsReady = true,
+  back = false,
+  onShown,
+  onDone,
+  waiting,
+  dusk = false,
+}: LaunchSplashProps) {
   const { t } = useTranslation();
   const { colors: c, scheme } = useTheme();
   const reduced = useReducedMotion();
@@ -100,7 +113,10 @@ export function LaunchSplash({ ready, fontsReady = true, onShown, onDone, waitin
   const away = useSharedValue(0);
   const name = useSharedValue(0);
   const lineIn = useSharedValue(0);
-  const shown = useSharedValue(1);
+  const shown = useSharedValue(back ? 0 : 1);
+  useEffect(() => {
+    if (back) shown.value = withTiming(1, { duration: 200 });
+  }, [back, shown]);
   // Waiting on the person: the agent up (0 → 1), the panel in, and where the sprites start (above the panel).
   const up = useSharedValue(0);
   const floor = useSharedValue(0.95);
@@ -160,7 +176,10 @@ export function LaunchSplash({ ready, fontsReady = true, onShown, onDone, waitin
   const onLayout = () => {
     if (shownOnce.current) return;
     shownOnce.current = true;
-    requestAnimationFrame(onShown);
+    requestAnimationFrame(() => {
+      markFirstFrame();
+      onShown();
+    });
   };
 
   const overlay = useAnimatedStyle(() => ({ opacity: shown.value }));

@@ -10,13 +10,13 @@ const INSET = 56 / 512;
  * picture as the launch image and the app icon. `sky` (a workspace's own colors, which upstream's mark paints) is taken
  * and left aside: the mark is a picture.
  */
-export function LogoMark({ size }: { size: number; sky?: unknown; eyes?: boolean }) {
+export function LogoMark({ size }: { size: number; sky?: unknown; eyes?: boolean; fill?: boolean }) {
   const side = size * SCALE;
   return (
     <View
       style={{ width: size, height: size, overflow: "hidden" }}
       accessibilityElementsHidden
-      importantForAccessibility="no"
+      importantForAccessibility="no-hide-descendants"
     >
       <Image
         source={MARK}
