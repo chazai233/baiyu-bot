@@ -1,6 +1,18 @@
-Baiyu Bot v1.6.0 for Android (arm64, Android 7+). Installs over v1.4.1 and later. Update the server to 0.1.43 first.
+Baiyu Bot v1.7.0 for Android (arm64, Android 7+). Installs over v1.4.1 and later. Update the server to 0.1.46 first.
 
-Up to date with agentes.chat v0.1.43, keeping this fork's name, 3D agents, icons, launch splash and phone fixes:
+Up to date with agentes.chat v0.1.46, keeping this fork's name, 3D agents, icons, launch splash and phone fixes:
+
+- Two-step sign-in, access records and recent sign-ins.
+- Agents' email: swipe to mark read or move to Spam; a signature under what they send.
+- Calls: bring another agent into a direct call; choose which steps of a recap become tasks.
+- Notification levels, skills with approval, a monthly budget by department.
+- Android no longer closes when a form with something written is left, and underlines are drawn again.
+
+中文：同步官方 v0.1.46（安装前先把服务器升级到 0.1.46），可直接覆盖安装 v1.4.1 及以后版本。新增：两步验证和登录记录；智能体邮件可左滑标记已读或移入垃圾箱、可设签名；通话中可拉入另一个智能体；通知级别、技能审批、部门月度预算。修复：安卓上离开填过内容的表单时 App 关闭、下划线不显示。
+
+Changes of v1.6.0:
+
+Up to date with agentes.chat v0.1.43 (server 0.1.43), keeping this fork's name, 3D agents, icons, launch splash and phone fixes:
 
 - A new look for conversations, the menu, You, settings, tasks, calendar, routines, the inbox, agents and the Drive.
 - Edit and delete a message, with Undo and its versions; forward a message to people, agents and channels.
